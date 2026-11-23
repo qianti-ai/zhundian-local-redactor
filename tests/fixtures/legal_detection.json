@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "title": "固定虚构中文法律材料识别评估集",
+  "provenance": "人工编写的合成样本，不含客户资料；人物、机构、证件和账号均用于软件测试，不代表真实主体。",
+  "annotation_policy": "默认标注人名、机构、证件、联系方式、账号和详细地址；日期、金额及独立行政区划不标注。以精确边界和类别计分，边界错误同时计一次误报和一次漏报。姓名相同的不同主体只评估识别，不评估实体消歧。",
+  "default_policy": {"dates": false, "amounts": false, "regions": false},
+  "cases": [
+    {
+      "id": "complaint_parties",
+      "genre": "民事起诉状",
+      "text": "原告：李明，联系电话：13812345678。被告：赵青，联系电话：13987654321。住址：北京市海淀区虚构路18号2室。",
+      "entities": [{"kind":"person","text":"李明"},{"kind":"phone","text":"13812345678"},{"kind":"person","text":"赵青"},{"kind":"phone","text":"13987654321"},{"kind":"address","text":"北京市海淀区虚构路18号2室"}]
+    },
+    {
+      "id": "employment_claim",
+      "genre": "劳动仲裁申请书",
+      "text": "申请人：王小禾，身份证号：110101199001012352。被申请人：澄月虚构科技有限公司。住所：江苏省苏州市云岚路66号3楼。请求支付工资人民币12500元，入职日期为2024年3月1日。",
+      "entities": [{"kind":"person","text":"王小禾"},{"kind":"id_card","text":"110101199001012352"},{"kind":"organization","text":"澄月虚构科技有限公司"},{"kind":"address","text":"江苏省苏州市云岚路66号3楼"}],
+      "preserve": ["人民币12500元", "2024年3月1日"]
+    },
+    {
+      "id": "purchase_contract",
+      "genre": "采购合同",
+      "text": "甲方：海川虚构设备有限公司；乙方：远澜虚构材料有限公司。联系人：陈若宁，邮箱：ruoning.chen@example.test，联系电话：010-81234567。合同金额为200000元，履行地点为北京市。",
+      "entities": [{"kind":"organization","text":"海川虚构设备有限公司"},{"kind":"organization","text":"远澜虚构材料有限公司"},{"kind":"person","text":"陈若宁"},{"kind":"email","text":"ruoning.chen@example.test"},{"kind":"phone","text":"010-81234567"}],
+      "preserve": ["200000元", "北京市"]
+    },
+    {
+      "id": "authorization",
+      "genre": "授权委托书",
+      "text": "委托人周望川委托沈映禾办理合同纠纷。委托代理人：沈映禾，任职于清弦虚构律师事务所。联系电话：13711223344。委托期限至2026年12月31日。",
+      "entities": [{"kind":"person","text":"周望川"},{"kind":"person","text":"沈映禾","occurrence":0},{"kind":"person","text":"沈映禾","occurrence":1},{"kind":"organization","text":"清弦虚构律师事务所"},{"kind":"phone","text":"13711223344"}],
+      "preserve": ["2026年12月31日"]
+    },
+    {
+      "id": "collection_ledger",
+      "genre": "催收台账",
+      "text": "姓名：林安，收款账号：6222021234567890123。姓名：吴澄，收款账号：621700123456789012。通知邮箱：notice@example.test。应付本金35000元。",
+      "entities": [{"kind":"person","text":"林安"},{"kind":"bank_account","text":"6222021234567890123"},{"kind":"person","text":"吴澄"},{"kind":"bank_account","text":"621700123456789012"},{"kind":"email","text":"notice@example.test"}],
+      "preserve": ["35000元"]
+    },
+    {
+      "id": "company_registration",
+      "genre": "主体信息表",
+      "text": "名称：星垣虚构咨询有限责任公司。统一社会信用代码：91310000MA1K3ABC89。法定代表人：许清，地址：上海市浦东新区星川路200号501室。联系电话：021-61234567。",
+      "entities": [{"kind":"organization","text":"星垣虚构咨询有限责任公司"},{"kind":"credit_code","text":"91310000MA1K3ABC89"},{"kind":"person","text":"许清"},{"kind":"address","text":"上海市浦东新区星川路200号501室"},{"kind":"phone","text":"021-61234567"}]
+    },
+    {
+      "id": "same_name_parties",
+      "genre": "同名主体说明",
+      "text": "原告：李明，联系电话：13811110001。被告：李明，联系电话：13822220001。两人并非同一主体。",
+      "entities": [{"kind":"person","text":"李明","occurrence":0},{"kind":"person","text":"李明","occurrence":1},{"kind":"phone","text":"13811110001"},{"kind":"phone","text":"13822220001"}]
+    },
+    {
+      "id": "alias_and_boundary",
+      "genre": "合同主体简称",
+      "text": "甲方海川虚构设备有限公司（以下简称海川公司）与乙方远澜虚构材料有限公司订立本合同。海川公司负责交货。",
+      "entities": [{"kind":"organization","text":"海川虚构设备有限公司"},{"kind":"organization","text":"海川公司","occurrence":0},{"kind":"organization","text":"远澜虚构材料有限公司"},{"kind":"organization","text":"海川公司","occurrence":1}]
+    },
+    {
+      "id": "contact_format_variants",
+      "genre": "律师联系函",
+      "text": "联系人：欧阳晴，手机：+86 13612344321，备用手机：136-1234-5678，传真：0755 81234567。邮箱：legal-team@example.test。",
+      "entities": [{"kind":"person","text":"欧阳晴"},{"kind":"phone","text":"+86 13612344321"},{"kind":"phone","text":"136-1234-5678"},{"kind":"phone","text":"0755 81234567"},{"kind":"email","text":"legal-team@example.test"}]
+    },
+    {
+      "id": "court_and_detailed_address",
+      "genre": "送达地址确认书",
+      "text": "向北京市云岚区人民法院提交送达地址确认书。收件人苏浅，邮寄至浙江省杭州市云影街8号1栋301室。签收日期：2026年5月10日。",
+      "entities": [{"kind":"organization","text":"北京市云岚区人民法院"},{"kind":"person","text":"苏浅"},{"kind":"address","text":"浙江省杭州市云影街8号1栋301室"}],
+      "preserve": ["2026年5月10日"]
+    },
+    {
+      "id": "legal_analysis_no_pii",
+      "genre": "法律咨询提问",
+      "text": "合同约定2025年6月30日付款，逾期金额100000元。依据民法典讨论违约金调整，地点涉及江苏省、南京市和鼓楼区。请分析诉讼时效及证据要求。",
+      "entities": [],
+      "preserve": ["2025年6月30日", "100000元", "江苏省", "南京市", "鼓楼区"]
+    },
+    {
+      "id": "numbered_evidence_negative",
+      "genre": "证据目录",
+      "text": "证据编号202611120001234567，系统流水202611120001234568。该两串数字不是证件号或银行账号。附件第18页记载合同总价80万元。",
+      "entities": [],
+      "preserve": ["202611120001234567", "202611120001234568", "80万元"]
+    }
+  ],
+  "ocr_cases": [
+    {"id":"clear_complaint","case_id":"complaint_parties","font_size":36,"scale":1.0,"blur_radius":0.0,"contrast":1.0},
+    {"id":"clear_contract","case_id":"purchase_contract","font_size":36,"scale":1.0,"blur_radius":0.0,"contrast":1.0},
+    {"id":"degraded_authorization","case_id":"authorization","font_size":30,"scale":0.38,"blur_radius":0.65,"contrast":0.65},
+    {"id":"degraded_registration","case_id":"company_registration","font_size":30,"scale":0.34,"blur_radius":0.8,"contrast":0.55}
+  ]
+}

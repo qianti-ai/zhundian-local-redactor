@@ -1,0 +1,28 @@
+name: 功能建议
+description: 说说希望在哪个工作环节获得帮助。
+title: "[建议] "
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: 你想完成什么工作
+      description: 请描述场景与困难，不需要懂技术；示例请用虚构材料。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望怎样操作或得到什么结果
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: 目前怎样处理（可选）
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 示例与附件没有包含客户材料、真实个人信息、事项字典或凭据。
+          required: true

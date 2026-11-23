@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "fixture_pack_version": 1,
+  "fictional": true,
+  "fixed_date": "2026-01-01",
+  "generator": "scripts/build_fixture_pack.py",
+  "font": {
+    "name": "NotoSansSC-Regular.ttf",
+    "sha256": "1a2d8e0ef217dce39740331f12c35cd1b2b1548b7b8942bee13db20fb5d04370"
+  },
+  "dependencies": {
+    "python-docx": "1.2.0",
+    "openpyxl": "3.1.5",
+    "Pillow": "12.3.0",
+    "pypdf": "6.21.4",
+    "reportlab": "4.5.1",
+    "lxml": "6.1.3"
+  },
+  "files": {
+    "01_合同样本_跨字体与修订.docx": {
+      "sha256": "58524f15a2dfd1728511c85acf3047ed1f93c87e9e5503a9000896604fc1fd1d",
+      "bytes": 39510
+    },
+    "02_附件样本_图片与人工框选.docx": {
+      "sha256": "bafa3bbcf7977488cefb80d5b7079b37ca88f0033fb365576b0075f18ce701a2",
+      "bytes": 169856
+    },
+    "03_台账样本_隐藏表与已缓存公式.xlsx": {
+      "sha256": "b3b3c6d4193b8ff34782d6ef315f0725949b5bb193d3e27337a4548577686b48",
+      "bytes": 19788
+    },
+    "04_预期阻止_缺失公式结果.xlsx": {
+      "sha256": "f4bbb30458ce5ccab78c08c677c388348dc9fdc413985af58c58aab19faaaf03",
+      "bytes": 7582
+    },
+    "05_扫描样本_原始图片.png": {
+      "sha256": "a8e52af82a64dde7f1ed7c2d47ef81d19b9edc4c3f32053d33e930dd94f48dd3",
+      "bytes": 146295
+    },
+    "06_PDF样本_文字扫描混合与旋转.pdf": {
+      "sha256": "125e702d9bf9ec54a351da030857d2c810c28c467f039922d441c53a146a42ea",
+      "bytes": 170483
+    },
+    "07_提问样本_同名与简称.txt": {
+      "sha256": "8a80154e08632f12fb1520ab5c85c14cc621d67595694e1d4bf45a39ec228ac2",
+      "bytes": 511
+    },
+    "08_预期阻止_还原异常.txt": {
+      "sha256": "45503ba530a7eef2b66cbbf9f877efc68809f31b68dd16127afe1e8bb75df1ef",
+      "bytes": 318
+    },
+    "README.md": {
+      "sha256": "67daf38eace2bcdf55745b534bc36e1b5159e14b646d84d594040557d82c9f87",
+      "bytes": 5041
+    }
+  },
+  "expected_blocking": {
+    "04_预期阻止_缺失公式结果.xlsx": "formula_cache_missing; import succeeds but export must be blocked before confirmed local recalculation",
+    "08_预期阻止_还原异常.txt": "unknown/altered/incomplete/nested placeholder; restoration must be blocked"
+  }
+}

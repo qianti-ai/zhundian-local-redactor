@@ -1,0 +1,58 @@
+name: 使用问题或错误
+description: 报告无法启动、识别、复核、导出或还原中的问题。
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请只使用虚构样本。不要上传客户材料、事项备份、字典、密码、签名印章或访问令牌。
+        安全漏洞请通过仓库 Security 的私密报告入口反馈。
+  - type: input
+    id: version
+    attributes:
+      label: 程序版本
+      description: 不清楚时，可以填写下载日期及从哪里获取。
+      placeholder: v0.1.0-alpha.1 / 源码提交编号
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 电脑与系统
+      placeholder: Windows 11 64 位 / Mac M2，macOS 15
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 问题发生在哪一步
+      options:
+        - 安装或启动
+        - 创建或打开事项
+        - 导入或自动识别
+        - 人工复核或框选
+        - 生成成果或导出
+        - 返回稿还原
+        - 构建安装包
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 怎样重现
+      description: 写明文件格式、操作步骤、希望的结果和实际结果；可附一小段自己编造的文字。
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 错误提示（可选）
+      description: 优先贴错误代码或提示文字。不要直接上传整份日志，先检查其中是否有原文、文件名或个人信息。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已检查文字与附件，没有包含客户材料、真实个人信息、事项字典或凭据。
+          required: true

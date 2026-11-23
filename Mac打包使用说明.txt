@@ -1,0 +1,36 @@
+准典本地脱敏 · 开源版 · Apple 芯片 Mac
+
+项目：https://github.com/yanzcc/zhundian-local-redactor
+
+当前是早期试用版。这里提供构建材料，不是已完成 Mac 原生验收的安装包。
+要求 Apple 芯片（M1/M2/M3/M4 等）和 macOS 14 或更高版本，建议预留约 10 GB 空间。
+
+先运行源码版：
+1. 下载并解压整个构建包，放在普通本地目录，不要放入 iCloud 同步目录。
+2. 打开“终端”，输入 cd 和一个空格，把解压后的文件夹拖入终端，然后回车。
+3. 输入 bash build-macos.command --prepare-only 并回车。
+4. 首次准备需要联网，会准备固定版本的 Python、模型、字体、依赖和 Mac 版 LibreOffice。
+   不需要提前安装 Python、Office 或 WPS。报错时请先解决问题，不要跳过检查。
+5. 完成后输入 bash launch-macos.command 并回车，即可运行。
+   以后只需执行这条启动命令；请保留完整目录、.venv 和 resources。
+
+生成安装包：
+1. 在同一文件夹执行 bash build-macos.command。
+2. 成功后会打开 dist/macos。本次构建子目录内包含 APP、DMG 和验证报告。
+3. 打开 DMG，把 ZhundianRedactor.app 拖入“应用程序”，再从那里启动。
+4. APP 包含运行环境、模型、字体和转换组件，不依赖源码目录或外部 Office。
+
+构建必须在真实 Apple 芯片 Mac 的原生终端执行，Windows 不能直接生成可用的 Mac 安装包。
+默认构建尚未完成 Apple Developer ID 签名与公证。确认来源可信后，按 macOS 提示到
+“系统设置 → 隐私与安全性”处理打开权限，不要关闭 Gatekeeper 或系统完整性保护。
+
+自动自检通过后，还需在真实 Mac 上检查界面操作、断网使用、任务取消，以及完整的
+“导入 → 识别 → 人工复核 → 导出 → 返回稿还原”流程。请先使用仓库的虚构样本。
+当前不保证所有印章、签名或敏感信息自动识别；最终成果必须人工复核。
+
+事项位置：~/Library/Application Support/Zhundian/LocalRedactor/projects
+缓存位置：~/Library/Caches/Zhundian/LocalRedactor
+事项密码没有找回服务，请保管密码和加密备份。
+
+构建失败时保留终端错误和 build/macos-build.log；反馈前检查是否有不宜公开的信息。
+详细说明请看 MACOS.md。不要公开上传客户材料、原词字典、密码或整个事项目录。

@@ -1,0 +1,12 @@
+准典本地脱敏 · 开源版 / Zhundian Local Redactor
+Copyright 2026 杭州千替智能科技有限公司及项目贡献者
+
+本项目自有代码和文档按 Apache License 2.0 提供，见 LICENSE。
+第三方程序、模型、字体及其依赖继续适用各自的许可，并非全部采用 Apache-2.0。
+构建时生成 resources/licenses/third-party-components.json 与对应许可文件。
+LibreOffice 自带许可文件随其资源目录保留；NER 来源保存在 resources/ner/provenance.json。
+离线资源包与程序包再分发时应一并保留这些说明和第三方许可。
+
+“准典”、Zhundian 名称与 Logo 用于识别项目来源；开源许可不授予商标权，
+也不代表修改版、再发行版或第三方服务得到原项目或品牌方的背书。
+详见 BRANDING.md 和 THIRD_PARTY_NOTICES.md。
