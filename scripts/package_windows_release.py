@@ -9,7 +9,7 @@ import zipfile
 from release_integrity import runtime_digest, source_digest, sha
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.0-alpha.1'
+VERSION = '0.1.0-alpha.2'
 REQUIRED_SELFTEST_CHECKS = {'bundled_resources_verified','txt_roundtrip','docx_roundtrip',
                            'xlsx_roundtrip','png_roundtrip','backup_reopen','native_gui_render'}
 

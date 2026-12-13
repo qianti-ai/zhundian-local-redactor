@@ -296,6 +296,8 @@ class SheetModel(QAbstractTableModel):
         self.cells, self.rows, self.cols = {}, 0, 0
         for seg in segments:
             loc = seg.get('location', {})
+            if loc.get('comment'):
+                continue
             match = re.fullmatch(r'\$?([A-Za-z]+)\$?(\d+)', str(loc.get('cell', '')))
             if not match:
                 continue
@@ -589,7 +591,17 @@ class MainWindow(QMainWindow):
         sheet_layout = QVBoxLayout(sheet_tab)
         self.sheet_picker = QComboBox()
         self.sheet_picker.currentTextChanged.connect(self.select_sheet)
-        sheet_layout.addWidget(self.sheet_picker)
+        sheet_bar = QHBoxLayout()
+        sheet_bar.addWidget(self.sheet_picker, 1)
+        self.column_hint = QLabel('请选择原表中的一列')
+        self.column_hint.setObjectName('subtle')
+        sheet_bar.addWidget(self.column_hint)
+        self.mark_accounts = button('整列标记账号', lambda: self.review_account_column(True))
+        self.keep_accounts = button('整列取消账号标记', lambda: self.review_account_column(False))
+        for control in (self.mark_accounts, self.keep_accounts):
+            control.setToolTip('仅操作当前工作表选中列的账号，含隐藏行。')
+            sheet_bar.addWidget(control)
+        sheet_layout.addLayout(sheet_bar)
         sheet_pair = QSplitter(Qt.Orientation.Horizontal)
         self.source_sheet_model, self.target_sheet_model = SheetModel(), SheetModel()
         for title, model in [('原工作表（含隐藏单元格）', self.source_sheet_model), ('脱敏静态副本', self.target_sheet_model)]:
@@ -604,6 +616,9 @@ class MainWindow(QMainWindow):
             table.clicked.connect(lambda idx, m=model: self.sheet_clicked(idx, m))
             if model is self.source_sheet_model:
                 self.source_sheet_table=table
+                table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+                table.selectionModel().currentChanged.connect(self.sync_column_tools)
+                table.horizontalHeader().sectionClicked.connect(self.select_source_column)
                 table.setMouseTracking(True)
                 table.entered.connect(self.sheet_hovered)
                 table.viewport().installEventFilter(self)
@@ -1249,7 +1264,11 @@ class MainWindow(QMainWindow):
         self.result_text.setPlainText(str(candidate.get('text', '')))
         self.result_text.setVisible(bool(candidate))
         self.render_full_text()
-        sheet_segments = doc.get('segments', []) + candidate.get('segments', [])
+        source_segments = doc.get('segments', [])
+        source_indices = {s['location']['sheet_index'] for s in source_segments if 'sheet_index' in s.get('location', {})}
+        # A renamed sheet still pairs by index. Include extra exported sheets with image notes.
+        sheet_segments = source_segments + [s for s in candidate.get('segments', [])
+                                            if s.get('location', {}).get('sheet_index') not in source_indices]
         names = list(dict.fromkeys(str(s.get('location', {}).get('sheet', '')) for s in sheet_segments if s.get('location', {}).get('sheet')))
         current_sheet = self.sheet_picker.currentText()
         self.sheet_picker.clear()
@@ -1351,6 +1370,7 @@ class MainWindow(QMainWindow):
         self.generate_btn.setEnabled(review_possible and bool(doc.get('confirmed')))
         self.recalculate_btn.setEnabled(ready and bool(doc) and doc.get('kind') == 'xlsx')
         self.recalculate_btn.setVisible(bool(doc) and doc.get('kind') == 'xlsx')
+        self.sync_column_tools()
         self.undo_frame_btn.setEnabled(ready and bool(doc) and bool(doc.get('regions')))
         if not self.frame_btn.isEnabled():
             self.frame_btn.setChecked(False)
@@ -1471,12 +1491,47 @@ class MainWindow(QMainWindow):
                 self.original_text.setTextCursor(cursor);self.original_text.ensureCursorVisible()
             self.status_label.setText('此处暂不能可靠定位到原页面，已切换纯文字复核。')
 
+    def select_source_column(self, column):
+        index = self.source_sheet_model.index(0, column)
+        if index.isValid():
+            self.source_sheet_table.setCurrentIndex(index)
+            self.source_sheet_table.selectColumn(column)
+
+    def sync_column_tools(self, *_):
+        column = self.source_sheet_table.currentIndex().column()
+        letter = self.source_sheet_model.headerData(column, Qt.Orientation.Horizontal)
+        active = (self.worker_ready and not self.active and not self.pending and
+                  (self.selected_doc() or {}).get('kind') == 'xlsx' and column >= 0 and
+                  getattr(self, 'source_sheet_index', None) is not None)
+        self.column_hint.setText(f'原表第 {letter} 列' if letter else '请选择原表中的一列')
+        self.mark_accounts.setEnabled(bool(active))
+        self.keep_accounts.setEnabled(bool(active))
+
+    def review_account_column(self, enabled):
+        index = self.source_sheet_table.currentIndex()
+        if not index.isValid() or not self.mark_accounts.isEnabled():
+            return
+        column = index.column()
+        letter = self.source_sheet_model.headerData(column, Qt.Orientation.Horizontal)
+        action = ('标记该列中符合账号格式的数字，含隐藏行。请核对是否包含其他编号。'
+                  if enabled else '取消该列中的账号标记，含隐藏行。保留的原号可能出现在外发文件中。')
+        if QMessageBox.question(self, '整列操作', f'当前工作表第 {letter} 列\n{action}\n是否继续？',
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.review({'account_column': {'sheet_index': self.source_sheet_index,
+                                        'column': column + 1, 'enabled': enabled}})
+
     def select_sheet(self, *_):
         if self.rendering:
             return
         doc = self.selected_doc() or {}
         name = self.sheet_picker.currentText()
-        self.source_sheet_model.load([s for s in doc.get('segments', []) if str(s.get('location', {}).get('sheet', '')) == name])
+        source = [s for s in doc.get('segments', []) if s.get('location', {}).get('sheet') == name]
+        self.source_sheet_index = next((s['location']['sheet_index'] for s in source
+                                        if 'sheet_index' in s['location']), None)
+        self.source_sheet_model.load(source)
+        self.sync_column_tools()
         cells={}
         segments={s['id']:s for s in doc.get('segments',[])}
         for finding in doc.get('findings',[]):
@@ -1489,7 +1544,10 @@ class MainWindow(QMainWindow):
             cells.setdefault((int(match[2])-1,col-1),[]).append({**finding,'tooltip':self.finding_tooltip(finding)})
         self.source_sheet_model.set_review_cells(cells)
         candidate = doc.get('candidate') or {}
-        self.target_sheet_model.load([s for s in candidate.get('segments', []) if str(s.get('location', {}).get('sheet', '')) == name])
+        self.target_sheet_model.load([s for s in candidate.get('segments', [])
+                                     if (s.get('location', {}).get('sheet_index') == self.source_sheet_index
+                                         if self.source_sheet_index is not None
+                                         else s.get('location', {}).get('sheet') == name)])
 
     def sheet_clicked(self,index,model):
         if model is not self.source_sheet_model:return

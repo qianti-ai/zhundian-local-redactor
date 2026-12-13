@@ -12,9 +12,9 @@ from .errors import RedactorError
 from .mapping import LABELS, entity_for, restore_text
 from .textops import apply_edits
 from .detection import Detector
-from .validation import independent_number_findings
+from .export_checks import verify_ai, verify_cells, detect_numbers
 
-DETECTION_VERSION = 3
+DETECTION_VERSION = 4
 
 
 def digest(path):
@@ -77,7 +77,7 @@ class Engine:
             if doc.get('detection_version',1)<DETECTION_VERSION:
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
-                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新，包含银行账号长度和分组写法。请重新识别补查遗漏；已保存的人工复核与历史还原字典仍保留。','blocking':False})
+                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新，包含银行账号列及分组写法。请重新识别补查遗漏；已保存的人工复核与历史还原字典仍保留。','blocking':False})
         return self.snapshot()
 
     def _save(self): self.vault.save()
@@ -222,6 +222,9 @@ class Engine:
         self._invalidate(doc)
         findings=[]
         predictions=self.detector.find_many(doc['segments'],state['policy'])
+        if doc['kind']=='xlsx':
+            from .ledger import add_accounts
+            add_accounts(doc,predictions)
         learned=[e for e in state['entities'] if e['kind']!='organization' or is_valid_organization(e['original'])]
         lookup={(e['original'],e['kind']):e for e in learned if not e.get('split')}
         known={e['original']:e for e in learned if not e.get('split')}
@@ -247,6 +250,7 @@ class Engine:
             previous=existing.get((f['segment_id'],f['start'],f['end'],f['original']))
             if previous:
                 f['enabled']=previous.get('enabled',True)
+                f['reviewed']=previous.get('reviewed',False)
                 if previous.get('manual') or entity_by_id.get(previous['entity_id'],{}).get('split'):
                     f['entity_id']=previous['entity_id'];f['manual']=previous.get('manual',False)
         segment_by_id={s['id']:s for s in doc['segments']}
@@ -337,9 +341,10 @@ class Engine:
     def _commit_additions(self,doc,selections):
         state=self._state();segments={s['id']:s for s in doc['segments']}
         created=[]
+        lookup={(e['original'],e['kind']):e for e in state['entities'] if not e.get('split')}
         for item in selections:
             seg=segments[item['segment_id']]
-            entity=entity_for(state,item['original'],item['kind'])
+            entity=entity_for(state,item['original'],item['kind'],lookup=lookup)
             if entity['kind']=='amount' and item['start']==0 and item['end']==len(seg['text']) and seg.get('location',{}).get('scalar_type'):
                 entity['scalar_type']=seg['location']['scalar_type']
             finding={**item,'id':uuid.uuid4().hex,'kind':entity['kind'],'entity_id':entity['id'],'confidence':1.0,'manual':True}
@@ -393,6 +398,28 @@ class Engine:
 
     def update_review(self,document_id,updates):
         doc=self._document(document_id); state=self._state()
+        if 'account_column' in updates:
+            from .ledger import column_targets
+            col=updates['account_column']
+            targets=column_targets(doc,col)
+            wanted={(s['segment_id'],s['start'],s['end']):s for s in targets}
+            existing={}
+            for f in doc['findings']:
+                key=(f['segment_id'],f['start'],f['end'])
+                if key in wanted and not f.get('superseded'):
+                    if key not in existing or f['enabled']:existing[key]=f
+            if not col['enabled']:
+                return self._toggle_review_findings(doc,{'finding_ids':[f['id'] for f in existing.values() if f['kind']=='bank_account'],'enabled':False})
+            new=[v for k,v in wanted.items() if k not in existing or existing[k]['kind']!='bank_account']
+            ids={f['id'] for f in existing.values()}
+            self._check_finding_overlaps([f for f in doc['findings'] if f['enabled'] and f['id'] not in ids]+targets)
+            selections=self._validated_additions(doc,new,ignore_ids=ids) if new else []
+            for f in existing.values():
+                bank=f['kind']=='bank_account'
+                f.update(enabled=bank,reviewed=True,manual=True,superseded=not bank)
+            for f in self._commit_additions(doc,selections):f['reviewed']=True
+            self._invalidate(doc);self._save()
+            return self.snapshot()
         if 'replace_finding' in updates:
             return self._replace_finding(doc,updates)
         if 'finding_id' in updates or 'finding_ids' in updates or 'entity_toggle' in updates:
@@ -489,7 +516,7 @@ class Engine:
                 self._check_finding_overlaps([f for f in other['findings'] if f.get('enabled',True) or f['id'] in chosen])
         for other,findings in affected:
             for finding in findings:
-                finding['enabled']=enabled
+                finding['enabled']=enabled;finding['reviewed']=True
                 if enabled and finding.get('superseded'):
                     finding['superseded']=False;finding['manual']=True
             self._invalidate(other)
@@ -505,10 +532,11 @@ class Engine:
                 edits.append({'segment_id':f['segment_id'],'start':f['start'],'end':f['end'],'replacement':e['token']})
         return edits
 
-    def _public_aliases(self):
+    def _public_aliases(self,doc):
         groups={}
+        used={f['entity_id'] for f in doc['findings'] if f['enabled'] and f['segment_id']!='filename'}
         for entity in self._state()['entities']:
-            if entity.get('group_id'): groups.setdefault(entity['group_id'],[]).append(entity['token'])
+            if entity['id'] in used and entity.get('group_id'): groups.setdefault(entity['group_id'],[]).append(entity['token'])
         return [tokens for tokens in groups.values() if len(tokens)>1]
 
     def _write(self,doc,edits,output,folder,*,restoring=False):
@@ -539,19 +567,16 @@ class Engine:
         exempt=Counter(f['original'] for f in original['findings']
                        if not f['enabled'] and not f.get('superseded') and f['segment_id']!='filename'
                        and not any(self._finding_overlap(f,other) for other in active))
-        for value in confirmed:
-            if value and any(text.count(value)>exempt[value] for text in channels):
-                issues.append(issue('residual','导出复查发现已确认的原始敏感内容，已阻止外发。')); break
+        from .export_checks import residual
+        if residual(confirmed,channels,exempt):
+            issues.append(issue('residual','导出复查发现已确认的原始敏感内容，已阻止外发。'))
         # Independent number rules, excluding exact values intentionally reviewed as public.
         number_channels=['\n'.join(office_text(exported,include_metadata=False))] if original['kind'] in {'docx','xlsx'} else []
         number_channels.extend(channels[1:])
         tokens={e['token'] for e in self._state()['entities']}
-        from .mapping import TOKEN
-        for text in number_channels:
-            text=TOKEN.sub(lambda m: ' ' if m.group() in tokens else m.group(),text)
-            for hit in independent_number_findings(text):
-                if hit['kind'] in {'phone','id_card','email','credit_code','bank_account'} and text.count(hit['original'])>exempt[hit['original']]:
-                    issues.append(issue('new_sensitive','导出复查发现号码或邮箱残留，请返回复核。')); break
+        issues.extend(detect_numbers(number_channels,tokens,exempt,per_line=original['kind']=='xlsx'))
+        if original['kind']=='xlsx':
+            issues.extend(verify_cells(original,analysis,self._edits(original)))
         return issues
 
     def generate(self,document_id):
@@ -566,10 +591,11 @@ class Engine:
         analysis=self._analyze(target,folder/'check',validation=True)
         errors=self._validate(doc,target,analysis)
         text='\n'.join(s['text'] for s in analysis['segments'])
-        aliases=self._public_aliases()
+        aliases=self._public_aliases(doc)
         if aliases:
             text+='\n\n主体别名关系（以下占位符属于同一主体，返回时保留各自写法）：\n'+'\n'.join(' = '.join(tokens) for tokens in aliases)
-        textpath=target.with_suffix('.ai.txt'); textpath.write_text(text,encoding='utf-8')
+        textpath=target.with_suffix('.ai.txt'); textpath.write_text(text,encoding='utf-8',newline='')
+        errors.extend(verify_ai(textpath,analysis,aliases,self._state()['entities']))
         doc['candidate']={'path':str(target),'text_path':str(textpath),'pages':analysis.get('pages',[]),'segments':analysis['segments'],'kind':analysis['kind'],'text':text,'valid':not errors,'issues':errors,'warnings':result.get('warnings',[]),'revision':doc['revision'],'dictionary_version':self._state()['revision'],'alias_groups':aliases,'sha256':digest(target),'text_sha256':digest(textpath)}
         doc['status']='ready' if not errors else 'blocked'; self._save()
         return self.snapshot()
