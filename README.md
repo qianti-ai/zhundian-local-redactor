@@ -8,11 +8,22 @@
 
 由 **杭州千替智能科技有限公司** 发起。此仓库是独立的开源项目，不包含准典企业版的账号、云端服务或业务材料。
 
-> 当前版本 **`v0.1.0-alpha.2`，早期试用**。Windows 提供离线运行包；Mac 提供 Apple 芯片构建包，需要在 Mac 上生成程序，原生安装和完整使用验证尚待完成。自动识别结果仍需人工复核。
+> 当前版本 **`v0.2.0-beta.1`，早期试用**。Windows 提供离线运行包；Mac 提供 Apple 芯片构建包，需要在 Mac 上生成程序，原生安装和完整使用验证尚待完成。自动识别结果仍需人工复核。
 
-[下载试用版](https://github.com/yanzcc/zhundian-local-redactor/releases/tag/v0.1.0-alpha.2) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/yanzcc/zhundian-local-redactor/issues)
+[下载试用版](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.1) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
 
 > **旧版台账请重新检查。** 在早期版本中，多列台账的短账号可能漏进工作簿和配套 AI 文本。升级后请重新识别并核对原文件，重新导出。本地更新不能撤回曾经发送的文件。
+
+## 这次更新了什么
+
+- **先处理高风险。** 在“脱敏复核”右侧点击“风险”，按 F8 跳到下一处，Shift + F8 返回。账号疑点、图片遮蔽位置异常和二维码等必须明确处理，可以勾选同类项一起决定。
+- **检查 Excel 的整列。** 在“表格对照”选中账号列，点击“整列标记账号”。复查隐藏行、前导零及超长数值。生成后，程序按位置核对工作簿，同时复读实际写出的 AI 文本。
+- **直接在扫描页上选字。** 点击“拖选文字”，在识别到的文字上拖动。遇到红章，程序会比较原图和去红色干扰后的识别结果。二维码、条形码、骑缝章可以在图像列表中复核。
+- **按业务选择模板。** 新建事项时可选通用、合同、诉讼、金融、劳动人事或尽职调查。机构简称及粘连名称会提供可核对的建议。
+
+公开下载的是标准版。带 HaS 0.6B Q4 的增强版正在内部试用，支持按需整份补查。两版共用事项和字典。[查看实测结果与限制](docs/HaS增强识别.md)
+
+![用虚构付款单演示收款账号、机构和二维码的原件与实际脱敏成果](docs/images/payment-review-v2.png)
 
 ## 它能帮你做什么
 
@@ -34,15 +45,15 @@ flowchart LR
 
 例如，虚构材料中的“示例科技有限公司”可以变为 `〔机构_事项标识_0001〕`。AI 仍能围绕这个主体分析合同关系，返回稿中的原样代号再由本机字典还原。**这是可逆替换，不是保证无法根据剩余上下文识别身份的匿名化。**
 
-![Windows 开源版：原件与实际脱敏成果对照，全部为虚构测试材料](docs/images/windows-review-synthetic.png)
+![合同中的简称关联建议](docs/images/contract-risks-v2.png)
 
-上图来自本次 Windows 运行包的实际自检：左侧查看原件，右侧查看已经生成的脱敏成果，所有姓名和号码均为虚构测试内容。
+截图来自 Windows 源码版，使用虚构材料。采纳建议前，请核对原文中的两个名称是否指同一主体。
 
 ## 下载和启动
 
 ### Windows：下载后直接用
 
-1. 打开[版本下载页](https://github.com/yanzcc/zhundian-local-redactor/releases/tag/v0.1.0-alpha.2)，在 **Assets** 中下载 **`ZhundianRedactor-0.1.0-alpha.2-windows-x64.zip`**。
+1. 打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.1)，在 **Assets** 中下载 **`ZhundianRedactor-0.2.0-beta.1-windows-x64.zip`**。
 2. 右键压缩包，选择“全部解压”，放到普通本地文件夹。不要在压缩包预览窗口里运行，也不要只取出 EXE。
 3. 在解压后的目录中找到 **`ZhundianRedactor.exe`**，双击打开。请保留旁边的全部文件和文件夹。
 4. 先使用仓库中的[虚构样本](tests/fixtures/documents)走完一次“导入—复核—导出—还原”，再处理工作材料。

@@ -57,6 +57,8 @@ def test_seal_review_controls_exported_pixels(monkeypatch,tmp_path):
                          {'id':'edge','kind':'edge_seal','page':0,'bbox':[0,5,8,50],'enabled':True,'reviewed':False}]
     with pytest.raises(RedactorError):e._write(d,[],tmp_path/'x.pdf',tmp_path)
     e.update_review('d',{'visual_region':{'id':'edge','enabled':False}})
+    with pytest.raises(RedactorError): e.update_review('d',{'confirm':True})
+    e.update_review('d',{'visual_region':{'id':'s','enabled':True}})
     e.update_review('d',{'confirm':True})
     captured=[]
     monkeypatch.setattr(raster,'export_raster',lambda doc,edits,regions,*args:captured.extend(regions) or {})
@@ -96,6 +98,9 @@ def test_real_seal_review_survives_encrypted_reopen_and_rescan(tmp_path):
         e.detect(ident)
         edge=next(r for r in doc['visual_regions'] if r['kind']=='edge_seal')
         e.update_review(ident,{'visual_region':{'id':edge['id'],'enabled':False}})
+        with pytest.raises(RedactorError):e.update_review(ident,{'confirm':True})
+        needs=[r['id'] for r in e._document(ident)['risks'] if r['decision']=='pending' and r['level']=='high']
+        e.update_review(ident,{'risk_decision':{'ids':needs,'decision':'mask'}})
         e.update_review(ident,{'confirm':True})
         result=e.generate(ident)['documents'][0]['candidate']
         assert result['valid'],result['issues']

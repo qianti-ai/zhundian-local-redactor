@@ -17,3 +17,9 @@ Python 依赖还包括 cryptography、openpyxl、python-docx、lxml、Pillow、R
 程序以独立进程调用 LibreOffice；其原生库不会混入 Python 的运行库目录。发布包采用可分离目录或应用包结构。再分发时仍需逐项满足上游条款（例如保留声明、源码获取或允许替换相关库）；本文件不代替上游许可证。
 
 本仓库不包含 PyMuPDF，不依赖准典云模型、RAG 或企业账号。Git 中不提交模型权重、LibreOffice 安装文件及开发环境；这些资源通过固定地址和摘要准备，或从带校验值的 Release 资源包获取。
+
+## 可选的本机增强识别
+
+标准包不携带 HaS 权重及推理绑定。内测构建可加入腾讯玄武实验室发布的原版 [HaS_Text_0209_0.6B_Q4](https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B_Q4/tree/24fa20ec46069e3355a5bef30879b616e3585fa6)（Apache-2.0）及 llama.cpp、llama-cpp-python（MIT）等运行依赖。完整文件来源、摘要、许可和声明随增强构建保存在应用资源目录的 licenses/has 中。具体版本见[增强识别说明](docs/HaS增强识别.md)。
+
+本项目的复核、表格校验、遮蔽和映射逻辑独立实现。曾调研 DataInfra-RedactionEverything 的公开能力，未将其源码、配置、样本或模型资产纳入本项目。二维码和一维条码的图形定位复用已随包提供的 OpenCV。

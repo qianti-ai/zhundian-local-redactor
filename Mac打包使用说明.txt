@@ -1,6 +1,6 @@
 准典本地脱敏 · 开源版 · Apple 芯片 Mac
 
-项目：https://github.com/yanzcc/zhundian-local-redactor
+项目：https://github.com/qianti-ai/zhundian-local-redactor
 
 当前是早期试用版。这里提供构建材料，不是已完成 Mac 原生验收的安装包。
 要求 Apple 芯片（M1/M2/M3/M4 等）和 macOS 14 或更高版本，建议预留约 10 GB 空间。

@@ -10,7 +10,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence
 
 from .errors import RedactorError
 from .textops import apply_edits
-from .visual_redaction import prepare_ocr, visual_candidates, render_replacements
+from .visual_redaction import read_image, visual_candidates, visual_notices, render_replacements, mask_box
+from .ocr_geometry import image_parts, ocr_location, replacement_items
 
 PROCESSING_DPI = 180
 
@@ -58,12 +59,12 @@ def _native_segments(path: Path, pages: list, password=None, *, include_rotated=
                         chars = sorted(line['chars'], key=lambda c: c[2])
                         box = [min(c[0][0] for c in chars), min(c[0][1] for c in chars),
                                max(c[0][2] for c in chars), max(c[0][3] for c in chars)]
-                        location = {'page': pi, 'bbox': box, 'native': True, 'confidence': 1.0}
+                        location = {'page': pi, 'bbox': box, 'native': True, 'confidence': 1.0,
+                                    'native_character_boxes': [c[0] for c in chars for _ in c[1]]}
                         if include_rotated:
                             # A native line may span image-only words or separate columns.
                             # Mask individual glyphs on return OCR, never the intervening area.
                             location['native_mask_boxes'] = [c[0] for c in chars if not c[1].isspace()]
-                            location['native_character_boxes'] = [c[0] for c in chars for _ in c[1]]
                         result.append({'id': f'p{pi}:native{li}', 'text': ''.join(c[1] for c in chars),
                                        'location': location})
                 finally:
@@ -144,9 +145,8 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
         raise RedactorError('empty_document', '文件没有可处理页面。')
     for index, page in enumerate(pages):
         with Image.open(page['path']) as image:
-            cleaned,candidates=prepare_ocr(image) if not (prefer_native or validation) else (image,[])
+            records,candidates=read_image(image, runtime, returning=prefer_native, validation=validation)
             visual_regions.extend(visual_candidates(candidates,page=index))
-            records = runtime.ocr(cleaned)
         low = 0
         for n, record in enumerate(records):
             if not record['text'].strip():
@@ -154,8 +154,7 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
             if record['confidence'] < .8:
                 low += 1
             segments.append({'id': f'p{index}:ocr{n}', 'text': record['text'],
-                             'location': {'page': index, 'bbox': record['bbox'],
-                                          'confidence': record['confidence'], 'ocr': True}})
+                             'location': ocr_location(record, page=index)})
         if low:
             issues.append({'code': 'ocr_low', 'message': f'第 {index + 1} 页有 {low} 处低置信文字，请对照原页复核。', 'blocking': False})
         if not records:
@@ -217,9 +216,12 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
                     raise
                 raise RedactorError('return_pdf_text', '返回 PDF 的文字提取未完成，未生成还原稿；请检查文件或转换为 Word 后重试。') from None
             issues.append({'code': 'native_text_failed', 'message': '原生文字定位不可用，已逐页进行 OCR；请复核文字。', 'blocking': False})
-    if visual_regions:
-        issues.append({'code':'stamp_review','message':'已标出疑似印章/骑缝章，OCR使用去红章副本。请复核候选；遮章会遮掉框内重叠正文。','blocking':False})
-    return {'validation_segments':validation_segments, 'visual_regions':visual_regions, 'kind': 'pdf' if is_pdf else 'image', 'source_path': str(path), 'segments': segments,
+    if not (validation or prefer_native):
+        issues.extend(visual_notices(visual_regions,segments))
+    checks = {'validation_regions':visual_regions} if validation else {}
+    if validation:
+        visual_regions = []
+    return {**checks,'validation_segments':validation_segments, 'visual_regions':visual_regions, 'kind': 'pdf' if is_pdf else 'image', 'source_path': str(path), 'segments': segments,
             'pages': pages, 'issues': issues,
             'metadata': {'dpi': PROCESSING_DPI, 'page_count': len(pages), 'raster_rebuilt': True,
                          'native_text_preferred': prefer_native}}
@@ -272,8 +274,14 @@ def export_raster(document: dict, edits: list, regions: list, output: Path,
         if edit['segment_id'] not in by_id:
             raise RedactorError('stale_edit', '脱敏文字位置已失效，请重新复核。')
         groups.setdefault(edit['segment_id'], []).append(edit)
-    clean = {s['id']: apply_edits(s['text'], groups.get(s['id'], [])) for s in document['segments']}
+    segments = []
     for seg in document['segments']:
+        for part, prepared in image_parts(seg, groups.get(seg['id'], [])):
+            segments.append(part)
+            if prepared:
+                groups[part['id']] = prepared
+    clean = {s['id']: apply_edits(s['text'], groups.get(s['id'], [])) for s in segments}
+    for seg in segments:
         if seg['location'].get('native') and seg['id'] in groups:
             # Native layers can contain invisible originals. Only approved replacement
             # tokens are rendered for native-only detections, never untouched source text.
@@ -287,7 +295,7 @@ def export_raster(document: dict, edits: list, regions: list, output: Path,
         for pi, page in enumerate(document['pages']):
             with Image.open(page['path']) as source:
                 image = source.convert('RGB')
-            local = [s for s in document['segments'] if s['location'].get('page') == pi]
+            local = [s for s in segments if s['location'].get('page') == pi]
             region_boxes=[]
             for region in regions:
                 if region.get('page')!=pi: continue
@@ -295,8 +303,10 @@ def export_raster(document: dict, edits: list, regions: list, output: Path,
                 if len(box)!=4 or not(0<=box[0]<box[2]<=image.width and 0<=box[1]<box[3]<=image.height):
                     raise RedactorError('region_invalid','框选区域不在页面范围内。')
                 region_boxes.append(box)
-            items=[{'id':seg['id'],'bbox':seg['location']['bbox'],'text':clean[seg['id']]} for seg in local if seg['id'] in groups]
-            mask_boxes=[(item['id'],[max(0,item['bbox'][0]-3),max(0,item['bbox'][1]-3),min(image.width,item['bbox'][2]+3),min(image.height,item['bbox'][3]+3)]) for item in items]
+            items=[item for seg in local if seg['id'] in groups
+                   for item in replacement_items(seg, groups[seg['id']])]
+            partial={item['id'] for item in items if item.get('partial')}
+            mask_boxes=[(item['id'],mask_box(image,item)) for item in items]
             image,text_layouts,overflow=render_replacements(image,items,region_boxes,font_path)
             expanded_count+=bool(overflow)
             rendered = work_dir / f'masked-{pi + 1:06d}.png'
@@ -311,17 +321,36 @@ def export_raster(document: dict, edits: list, regions: list, output: Path,
                 box = seg['location']['bbox']
                 if seg['location'].get('native') and seg['id'] not in groups:
                     continue
-                if any(_intersection(box, r) for r in region_boxes):
-                    continue
-                if seg['id'] not in groups and any(_intersection(box, r) for _, r in mask_boxes):
+                layouts = text_layouts.get(seg['id'])
+                covered = (any(_intersection(box, r) for r in region_boxes) or
+                           any(owner != seg['id'] and _intersection(box, r) for owner,r in mask_boxes))
+                if covered and not layouts:
                     continue
                 text = clean[seg['id']]
                 if not text:
                     continue
                 sx, sy = pw / image.width, ph / image.height
-                layouts = text_layouts.get(seg['id'])
+                if seg['id'] in partial and not covered:
+                    # Keep unchanged field labels in the searchable layer
+                    # while never reintroducing a span covered by a mask.
+                    if not any(item['id']==seg['id'] for item in overflow):
+                        layouts = None
+                    else:
+                        # Footnotes already carry the approved tokens. Add
+                        # only untouched runs to the original line.
+                        layouts = list(layouts or [])
+                        cursor = 0
+                        chars = seg['location']['char_boxes']
+                        for edit in sorted(groups[seg['id']],key=lambda e:e['start']) + [{'start':len(chars),'end':len(chars)}]:
+                            end = edit['start']
+                            if end > cursor:
+                                size=max(1,(box[3]-box[1])*.8)
+                                layouts.append({'text':seg['text'][cursor:end], 'position':(chars[cursor][0],box[1]),
+                                                'width':chars[end-1][2]-chars[cursor][0], 'font_size':size,
+                                                'baseline':box[1]+pdfmetrics.getAscent(font_name,size*sy)/sy})
+                            cursor = edit['end']
                 if layouts is None:
-                    size=max(1,(box[3]-box[1])*.8)
+                    size=max(1,(box[3]-box[1])*(.94 if seg['id'] in partial else .8))
                     layouts=[{'text':text,'font_size':size,'position':(box[0],box[1]),
                               'baseline':box[1]+pdfmetrics.getAscent(font_name,size*sy)/sy,
                               'width':box[2]-box[0]}]

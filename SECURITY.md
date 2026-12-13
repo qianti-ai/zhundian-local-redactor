@@ -4,7 +4,7 @@
 
 在 GitHub 仓库的 **Security → Advisories → Report a vulnerability** 中创建私密报告：
 
-[私下报告安全问题](https://github.com/yanzcc/zhundian-local-redactor/security/advisories/new)
+[私下报告安全问题](https://github.com/qianti-ai/zhundian-local-redactor/security/advisories/new)
 
 如果没有显示私密报告入口，请先确认已登录 GitHub；仍不可用时，只在公开 Issue 中说明“需要私密联系渠道”，不要公开漏洞利用细节或真实材料。项目目前没有承诺固定响应时间或长期支持周期。
 

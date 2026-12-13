@@ -9,7 +9,7 @@ import zipfile
 from release_integrity import runtime_digest, source_digest, sha
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.0-alpha.2'
+VERSION = '0.2.0-beta.1'
 REQUIRED_SELFTEST_CHECKS = {'bundled_resources_verified','txt_roundtrip','docx_roundtrip',
                            'xlsx_roundtrip','png_roundtrip','backup_reopen','native_gui_render'}
 
@@ -18,8 +18,10 @@ def read(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 
 
-def check_evidence(root, bundle, tests_path):
+def check_evidence(root, bundle, tests_path, *, enhanced=False):
     artifacts = root/'artifacts'
+    if enhanced:
+        artifacts = artifacts/'enhanced'
     provenance = read(artifacts/'windows-build-provenance.json')
     current = runtime_digest(bundle)
     if provenance.get('source_sha256') != source_digest(root):
@@ -53,7 +55,17 @@ def check_evidence(root, bundle, tests_path):
         raise RuntimeError('Frozen acceptance observed a remote connection; investigate before publishing.')
     # Raw reports contain host paths, PIDs and network addresses; publish only
     # relevant scope/results and immutable hashes.
-    return {'schema':1,'version':VERSION,'edition':'open-source','status':'prerelease',
+    extra = {}
+    if enhanced:
+        result = read(artifacts/'has-self-test.json')
+        from prepare_has import SHA256
+        if (result.get('runtime_bundle_sha256') != current or result.get('executable_sha256') != sha(bundle/'ZhundianRedactor.exe')
+                or result.get('model_sha256') != SHA256 or not result.get('passed') or not result.get('ready')
+                or not result.get('expected') or result.get('matched') != result['expected']):
+            raise RuntimeError('Enhanced model self-test did not match the exact frozen build.')
+        extra = {'internal_only':True, 'has_self_test':{k:result[k] for k in
+                 ('model_sha256','passed','matched','expected','elapsed_seconds')}}
+    return {**extra,'schema':1,'version':VERSION,'edition':'enhanced' if enhanced else 'open-source','status':'prerelease',
         'created_utc':datetime.now(timezone.utc).isoformat(),'platform':'windows-x64',
         'source_sha256':provenance['source_sha256'],'runtime_bundle_sha256':current,
         'dependency_lock_sha256':provenance['dependency_lock_sha256'],
@@ -72,18 +84,19 @@ def check_evidence(root, bundle, tests_path):
         'limitations':'Synthetic local tests and development-host execution; no zero-residual-data guarantee.'}
 
 
-def package(root=ROOT, tests_path=None):
+def package(root=ROOT, tests_path=None, *, enhanced=False):
     root = Path(root).resolve()
-    bundle = root/'dist/ZhundianRedactor'
+    distribution = root/'dist/enhanced' if enhanced else root/'dist'
+    bundle = distribution/'ZhundianRedactor'
     tests_path = Path(tests_path) if tests_path else root/'artifacts/opensource-tests.xml'
-    report = check_evidence(root,bundle,tests_path)
+    report = check_evidence(root,bundle,tests_path,enhanced=enhanced)
     (bundle/'release-verification.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     for name in ('LICENSE','NOTICE','BRANDING.md','THIRD_PARTY_NOTICES.md','README.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md'):
         shutil.copy2(root/name,bundle/name)
     if (root/'docs').is_dir():
         shutil.copytree(root/'docs',bundle/'docs',dirs_exist_ok=True)
     (bundle/'先读我.txt').write_text(
-        '准典本地脱敏 · 开源版 '+VERSION+'\n\n'
+        ('准典本地脱敏 · 增强内测版（仅内部验证） ' if enhanced else '准典本地脱敏 · 标准版 ')+VERSION+'\n\n'
         '这是 Windows 64 位便携测试版。完整解压，再双击 ZhundianRedactor.exe；不要单独复制 EXE。\n'
         '依赖、字体、OCR/NER 模型和 LibreOffice 已随包提供，不需要另外安装 Python 或 Office。\n'
         '先用“固定虚构样本”体验：新建事项 → 导入 → 自动识别 → 人工复核 → 生成成果 → 导出。\n'
@@ -92,7 +105,7 @@ def package(root=ROOT, tests_path=None):
         '妥善保存事项密码；没有服务器找回功能。不要把还原稿误传到外部平台。\n'
         '当前版本通过开发机虚构材料自检，不代表已经通过干净电脑、完整联网监测或真实客户材料验收。\n'
         '详细指南见 docs/使用指南.md；验证范围见 release-verification.json。\n'
-        '项目：https://github.com/yanzcc/zhundian-local-redactor\n',encoding='utf-8')
+        '项目：https://github.com/qianti-ai/zhundian-local-redactor\n',encoding='utf-8')
     allowed_files = {'ZhundianRedactor.exe','运行虚构材料自检.cmd','release-verification.json','先读我.txt',
         'LICENSE','NOTICE','BRANDING.md','THIRD_PARTY_NOTICES.md','README.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md'}
     allowed_dirs = {'_internal','固定虚构样本','docs'}
@@ -100,7 +113,8 @@ def package(root=ROOT, tests_path=None):
         (p.relative_to(bundle).parts[0] in allowed_dirs or p.relative_to(bundle).as_posix() in allowed_files)]
     if any(p.is_symlink() or not p.resolve().is_relative_to(bundle) for p in paths):
         raise RuntimeError('Unexpected linked file in release payload.')
-    target = root/'dist'/f'ZhundianRedactor-{VERSION}-windows-x64.zip'
+    suffix = '-enhanced-internal' if enhanced else ''
+    target = distribution/f'ZhundianRedactor-{VERSION}-windows-x64{suffix}.zip'
     pending = target.with_suffix('.zip.partial')
     with zipfile.ZipFile(pending,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,
                          allowZip64=True,strict_timestamps=False) as archive:
@@ -123,8 +137,9 @@ def package(root=ROOT, tests_path=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tests',type=Path,default=ROOT/'artifacts/opensource-tests.xml')
+    parser.add_argument('--enhanced',action='store_true')
     args = parser.parse_args()
-    package(tests_path=args.tests)
+    package(tests_path=args.tests,enhanced=args.enhanced)
 
 
 if __name__ == '__main__':

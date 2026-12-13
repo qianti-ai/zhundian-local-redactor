@@ -1,8 +1,8 @@
 """Display-only character geometry for reviewing actual rendered documents.
 
-These coordinates must never be used as export/redaction coordinates. Word text
-is matched without changing anything except whitespace; uncertain positions stay
-unmapped. OCR geometry is explicitly labelled as an estimate.
+Word previews are display-only. OCR spans use the same calibrated character
+coordinates as raster redaction. Proportional estimates on old scans never
+authorize an export mask or a drag selection.
 """
 from __future__ import annotations
 
@@ -189,6 +189,44 @@ def _weight(character):
     return 2.0 if unicodedata.east_asian_width(character) in ('W', 'F') else 1.0
 
 
+def page_selections(document, page_index, bbox):
+    """Project a rectangular drag into one or more original Unicode spans."""
+    if not _valid_box(bbox) or not 0 <= page_index < len(document.get('pages', [])):
+        return []
+    selections = []
+    for seg in document.get('segments', []):
+        loc, text = seg.get('location', {}), seg.get('text', '')
+        if loc.get('sheet') or not text or seg.get('raw_text', text) != text:
+            continue
+        positions = loc.get('preview_characters')
+        if not positions:
+            if _page_index(document, loc) != page_index:
+                continue
+            boxes = loc.get('char_boxes') or loc.get('native_character_boxes') or []
+            positions = [[page_index, *b] if _valid_box(b) else None for b in boxes]
+        if len(positions) != len(text):
+            continue
+        active = None
+        for index, position in enumerate(positions):
+            if text[index].isspace():
+                continue
+            hit = False
+            if position and len(position) == 5 and position[0] == page_index and _valid_box(position[1:]):
+                _, x0, y0, x1, y1 = position
+                # Require the horizontal centre, allowing thin drags through
+                # the character rather than requiring a full-height rectangle.
+                hit = (bbox[0] <= (x0+x1)/2 < bbox[2] and
+                       min(y1,bbox[3]) > max(y0,bbox[1]))
+            if not hit:
+                active = None
+            elif active is None:
+                active = {'segment_id':seg['id'], 'start':index, 'end':index+1}
+                selections.append(active)
+            else:
+                active['end'] = index+1
+    return selections
+
+
 def finding_rects(document, finding):
     """Return display rectangles for a finding without mutating the document.
 
@@ -217,6 +255,23 @@ def finding_rects(document, finding):
                and 0 <= p[0] < len(pages) and _valid_box(p[1:]) for p in chosen):
             return _merge_exact(chosen)
     page = _page_index(document, location)
+    if page is not None and location.get('ocr_parts'):
+        from .ocr_geometry import character_box, image_parts
+        rectangles = []
+        for part, local in image_parts(segment, [{'start':start,'end':end,'replacement':''}]):
+            for edit in local:
+                selected = character_box(part, edit['start'], edit['end'])
+                rectangles.append({'page':page,'bbox':selected or part['location']['bbox'],
+                                   'precision':'exact' if selected else 'ocr_estimate'})
+        return rectangles
+    if page is not None and location.get('ocr'):
+        from .ocr_geometry import character_box
+        selected = character_box(segment, start, end)
+        if selected is not None and location.get('char_boxes'):
+            return [{'page':page, 'bbox':selected, 'precision':'exact'}]
+        if location.get('ocr_fallback') or location.get('char_boxes'):
+            line = location.get('bbox')
+            return [{'page':page, 'bbox':line, 'precision':'ocr_estimate'}] if _valid_box(line) else []
     native = location.get('native_character_boxes')
     if page is not None and isinstance(native, list) and len(native) == len(text):
         chosen = [native[index] for index in indices]

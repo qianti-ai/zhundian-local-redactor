@@ -114,7 +114,17 @@ class Runtime:
                 det = next(model_dir.glob('*det*.onnx'))
                 rec = next(model_dir.glob('*rec*.onnx'))
                 cls = next(model_dir.glob('*cls*.onnx'))
-                self._ocr = RapidOCR(det_model_path=str(det), rec_model_path=str(rec),
+                class PositionedOCR(RapidOCR):
+                    # RapidOCR 1.4.4 corrects upside-down crops before recognition
+                    # but maps its word boxes as if the crop were still upright.
+                    # Drop just those unsafe offsets before score filtering.
+                    def get_final_res(self, dt_boxes, cls_res, rec_res, *timings):
+                        if rec_res and cls_res:
+                            rec_res = [list(row[:2]) if '180' in str(angle) else row
+                                       for row, (angle, _) in zip(rec_res, cls_res, strict=True)]
+                        return super().get_final_res(dt_boxes, cls_res, rec_res, *timings)
+
+                self._ocr = PositionedOCR(det_model_path=str(det), rec_model_path=str(rec),
                                      cls_model_path=str(cls), det_use_cuda=False,
                                      rec_use_cuda=False, cls_use_cuda=False,
                                      intra_op_num_threads=2, inter_op_num_threads=1,
@@ -125,11 +135,15 @@ class Runtime:
                 raise RedactorError('ocr_start', '本地 OCR 启动失败，请检查离线资源。') from None
         try:
             import numpy as np
-            result, _ = self._ocr(np.asarray(image.convert('RGB')))
-            return [{'text': str(text), 'bbox': [float(min(p[0] for p in box)),
-                       float(min(p[1] for p in box)), float(max(p[0] for p in box)),
-                       float(max(p[1] for p in box))], 'confidence': float(score)}
-                    for box, text, score in (result or [])]
+            from .ocr_geometry import positioned_records
+            pixels = np.asarray(image.convert('RGB'))
+            try:
+                result, _ = self._ocr(pixels, return_word_box=True)
+            except (IndexError, ValueError, ZeroDivisionError, OverflowError):
+                # A degenerate crop can prevent per-glyph projection. Retain
+                # the line only, with an explicit manual-review signal.
+                result, _ = self._ocr(pixels)
+            return positioned_records(result or [], pixels)
         except Exception:
             raise RedactorError('ocr_failed', '本页 OCR 处理失败，文件未完成。') from None
 

@@ -4,7 +4,7 @@
 
 ## 不会写代码，怎样反馈
 
-先看 [常见问题](docs/常见问题.md)，再到 [Issues](https://github.com/yanzcc/zhundian-local-redactor/issues) 选择“使用问题或错误”。说明以下内容即可：
+先看 [常见问题](docs/常见问题.md)，再到 [Issues](https://github.com/qianti-ai/zhundian-local-redactor/issues) 选择“使用问题或错误”。说明以下内容即可：
 
 - 使用 Windows 还是 Mac，以及系统版本；Mac 请注明 Apple 芯片或 Intel。
 - 程序版本、文件格式，以及按了哪些按钮。

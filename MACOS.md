@@ -6,7 +6,7 @@
 
 ## 一、下载并解压
 
-从[版本下载页](https://github.com/yanzcc/zhundian-local-redactor/releases/tag/v0.1.0-alpha.1)下载 `ZhundianRedactor-Mac-arm64-build-kit.zip`，完整解压到普通本地文件夹。也可以使用项目源码。不要只复制 `.command` 文件，也不要使用 Windows 的 `.venv` 或 LibreOffice 目录。
+从[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.1)下载 `ZhundianRedactor-Mac-arm64-build-kit.zip`，完整解压到普通本地文件夹。也可以使用项目源码。不要只复制 `.command` 文件，也不要使用 Windows 的 `.venv` 或 LibreOffice 目录。
 
 打开 Mac“终端”，输入 `cd `（末尾有空格），把解压后的文件夹拖入终端，然后按回车。该文件夹应包含 `build-macos.command` 和 `pyproject.toml`。
 
@@ -71,6 +71,6 @@ bash build-macos.command
 
 忘记事项密码没有服务器找回方式，请保管密码和加密备份。不要将事项目录迁入 iCloud 或其他同步目录。
 
-若构建失败，检查是否为 Apple 芯片、macOS 14 及以上、原生终端，以及下载是否完成。向[问题反馈](https://github.com/yanzcc/zhundian-local-redactor/issues)提供系统版本和经过检查的错误信息，不上传真实客户材料或整个事项目录。
+若构建失败，检查是否为 Apple 芯片、macOS 14 及以上、原生终端，以及下载是否完成。向[问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)提供系统版本和经过检查的错误信息，不上传真实客户材料或整个事项目录。
 
 返回[项目首页](README.md) · [使用指南](docs/使用指南.md) · [开发与构建](docs/开发与构建.md)

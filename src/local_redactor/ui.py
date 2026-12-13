@@ -23,7 +23,25 @@ from PySide6.QtWidgets import (
 from .worker import ProcessBridge
 from .branding import BLUE, GOLD, logo_pixmap, app_icon
 from .review_widgets import PageCanvas, ReviewTextEdit
-from .review_locations import finding_rects
+from .review_locations import finding_rects, page_selections
+from .review_risks import RiskPanel, counts as risk_counts
+
+PROFILES = {
+    'general': ('通用脱敏', '识别身份、机构、联系方式、账号和详细地址。日期、金额和行政区划默认保留。'),
+    'contract': ('合同审查', '重点核对签约主体、联系人、收付款信息和印章。'),
+    'litigation': ('诉讼材料', '重点核对当事人、代理人、案号和证据编号。'),
+    'finance': ('金融及银行材料', '重点核对银行账号、客户编号、交易流水号和借款主体。'),
+    'labor': ('劳动人事', '重点核对员工姓名、工号、薪资和社保信息。'),
+    'diligence': ('尽职调查', '重点核对股东、高管、关联公司和统一社会信用代码。'),
+}
+
+
+def profile_picker():
+    combo = QComboBox()
+    for key, (label, description) in PROFILES.items():
+        combo.addItem(label, key)
+        combo.setItemData(combo.count()-1, description, Qt.ItemDataRole.ToolTipRole)
+    return combo
 
 KINDS = {'person': '人物', 'organization': '机构', 'id_card': '证件',
          'phone': '电话', 'email': '邮箱', 'bank_account': '账户', 'credit_code': '信用代码',
@@ -160,6 +178,14 @@ class CredentialDialog(QDialog):
         self.creating = creating
         if creating:
             form.addRow('事项名称', self.name)
+            self.profile = profile_picker()
+            self.profile_note = QLabel(PROFILES['general'][1])
+            self.profile_note.setObjectName('subtle')
+            self.profile_note.setWordWrap(True)
+            self.profile.currentIndexChanged.connect(
+                lambda: self.profile_note.setText(PROFILES[self.profile.currentData()][1]))
+            form.addRow('脱敏模板', self.profile)
+            form.addRow('', self.profile_note)
         form.addRow('事项密码', self.password)
         if creating:
             form.addRow('再次输入', self.confirm)
@@ -186,6 +212,26 @@ class CredentialDialog(QDialog):
             self.error.setText('两次输入的密码不一致。')
         else:
             self.accept()
+
+
+class ReviewNotice(QLabel):
+    """Keep the document strip to one line even for a long list of OCR warnings."""
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor('#f7f1e7'))
+        painter.setPen(QColor('#795b25'))
+        area = self.rect().adjusted(8, 0, -8, 0)
+        value = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, area.width()))
+        painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, value)
+        painter.end()
+
+    def mousePressEvent(self, event):
+        message = QMessageBox(self)
+        message.setWindowTitle('材料处理说明')
+        message.setTextFormat(Qt.TextFormat.PlainText)
+        message.setText(self.text().replace('  ·  ', '\n'))
+        message.exec()
 
 
 class ResegmentDialog(QDialog):
@@ -368,10 +414,13 @@ class MainWindow(QMainWindow):
         self.hovered_finding_id = None
         self.prepared_review_ids = set()
         self.location_cache = {}
+        self.entity_index = {}
         self.current_page = 'materials'
         self._build()
         QShortcut(QKeySequence('F11'), self, activated=self.toggle_fullscreen)
         QShortcut(QKeySequence('Escape'), self, activated=self.leave_focus)
+        QShortcut(QKeySequence('F8'), self, activated=lambda: self.step_risk(1))
+        QShortcut(QKeySequence('Shift+F8'), self, activated=lambda: self.step_risk(-1))
         QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self, activated=self.focus_search)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -513,19 +562,21 @@ class MainWindow(QMainWindow):
         self.files_toggle = button('材料列表', self.toggle_files)
         self.files_toggle.hide()
         self.findings_toggle = button('敏感项 / 印章', self.toggle_findings)
+        self.risk_toggle = button('风险复核', self.open_risks, name='gold')
         self.focus_btn = button('专注对照', self.toggle_focus)
         self.focus_btn.hide()
         self.fullscreen_btn = button('全屏 F11', self.toggle_fullscreen)
         self.doc_label = QLabel('选择材料，开始本地处理')
         self.doc_label.hide()
-        self.issue_label = QLabel('导入材料后，先识别敏感项，再逐项复核。')
+        self.issue_label = ReviewNotice('导入材料后，先识别敏感项，再逐项复核。')
+        self.issue_label.setTextFormat(Qt.TextFormat.PlainText)
         self.issue_label.setMinimumWidth(40)
         self.issue_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.issue_label.setObjectName('notice')
         self.issue_label.setMaximumHeight(30)
         self.issue_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.issue_label.mousePressEvent=lambda event:QMessageBox.information(self,'材料处理说明',self.issue_label.toolTip())
         viewbar.addWidget(self.issue_label,3)
+        viewbar.addWidget(self.risk_toggle)
         viewbar.addWidget(self.findings_toggle)
         self.sync_pages = QCheckBox('同步');self.sync_pages.setChecked(True)
         self.sync_pages.setToolTip('左右页面同步翻页与缩放')
@@ -537,7 +588,7 @@ class MainWindow(QMainWindow):
         pages_layout = QHBoxLayout(page_tab)
         pages_layout.setContentsMargins(0, 0, 0, 0)
         self.original_page, self.result_page = PagePane('原件页面'), PagePane('实际脱敏成果')
-        self.original_page.canvas.region_selected.connect(self.add_region)
+        self.original_page.canvas.region_selected.connect(self.page_dragged)
         self.original_page.page_changed.connect(lambda index:self.page_changed(self.original_page,self.result_page,index))
         self.result_page.page_changed.connect(lambda index:self.page_changed(self.result_page,self.original_page,index))
         for pane, other in ((self.original_page,self.result_page),(self.result_page,self.original_page)):
@@ -629,16 +680,20 @@ class MainWindow(QMainWindow):
         self.review_toolbar=QWidget()
         toolbar = QHBoxLayout(self.review_toolbar);toolbar.setContentsMargins(0,0,0,0)
         self.detect_btn = button('识别当前', self.detect_current)
+        self.enhance_btn = button('增强识别', self.enhance_current)
+        self.word_select_btn = button('拖选文字')
+        self.word_select_btn.setCheckable(True)
+        self.word_select_btn.toggled.connect(self.toggle_word_selection)
+        self.word_select_btn.setToolTip('在原件拖选文字并检查选区，适合有准确文字位置的页面。')
         self.frame_btn = button('框选遮蔽')
         self.frame_btn.setCheckable(True)
         self.frame_btn.toggled.connect(self.toggle_frame)
-        self.frame_btn.setToolTip('框选遮蔽用于印章或图片区域。拆分文字请用右侧“拆分 / 修正选区”，自由拖选请先进入“纯文字复核”。')
-        self.selection_help_btn=button('选词说明',lambda:QMessageBox.information(self,'文字选区与图片框选','原文档页面显示的是页面图像，拖动用于移动页面；“框选遮蔽”处理印章或图片区域。\n\n拆开自动合并的原词：点击标记后使用右侧“拆分 / 修正选区”。\n自由拖选文字：使用“重新选词”进入纯文字复核，再拖选并标记。\n取消的旧项保留在右侧清单，可恢复。'))
+        self.frame_btn.setToolTip('直接遮蔽图像区域。要保留文字的还原能力，请使用“拖选文字”。')
         tools_btn=button('工具');tools_menu=QMenu(tools_btn)
-        for attr,label,callback in [('undo_frame_btn','撤销上次框选',self.undo_region),('edit_text_btn','纠正 OCR 文字',self.correct_text),('recalculate_btn','本地重算表格',self.recalculate),('copy_btn','复制脱敏文本',self.copy_candidate)]:
+        for attr,label,callback in [('selection_help_btn','选词说明',self.selection_help),('undo_frame_btn','撤销上次框选',self.undo_region),('edit_text_btn','纠正 OCR 文字',self.correct_text),('recalculate_btn','本地重算表格',self.recalculate),('copy_btn','复制脱敏文本',self.copy_candidate),('discard_enhancement','放弃未完成的增强识别',self.return_to_standard)]:
             action=QAction(label,self);action.triggered.connect(callback);setattr(self,attr,action);tools_menu.addAction(action)
         tools_btn.setMenu(tools_menu)
-        for b in (self.detect_btn,self.frame_btn,tools_btn,self.selection_help_btn):toolbar.addWidget(b)
+        for b in (self.detect_btn,self.enhance_btn,self.word_select_btn,self.frame_btn,tools_btn):toolbar.addWidget(b)
         toolbar.addStretch()
         self.confirm_btn = button('确认已复核', lambda: self.review({'confirm': True}))
         self.generate_btn = button('生成并检查成果', self.generate, primary=True)
@@ -679,7 +734,9 @@ class MainWindow(QMainWindow):
         panel, layout = self._panel()
         self.right_panel = panel
         panel.setMinimumWidth(310)
-        title = QLabel('敏感项与替换字典');title.setObjectName('section');layout.addWidget(title)
+        self.inspector_title = QLabel('敏感项与替换字典')
+        self.inspector_title.setObjectName('section')
+        layout.addWidget(self.inspector_title)
         self.entity_detail=QLabel('点击原文标记，查看同项信息与全部出现位置。')
         self.entity_detail.setTextFormat(Qt.TextFormat.PlainText)
         self.entity_detail.setWordWrap(True);self.entity_detail.setMaximumHeight(78)
@@ -701,7 +758,14 @@ class MainWindow(QMainWindow):
         self.reselect_btn=button('重新选词',self.reselect_finding)
         editbar.addWidget(self.resegment_btn);editbar.addWidget(self.reselect_btn);layout.addLayout(editbar)
         self.inspector_tabs=QTabWidget();layout.addWidget(self.inspector_tabs,1)
+        self.inspector_tabs.setStyleSheet('QTabBar::tab { padding: 8px 9px; }')
         findings_host=QWidget();finding_layout=QVBoxLayout(findings_host);finding_layout.setContentsMargins(4,6,4,4)
+        self.profile = profile_picker()
+        self.profile.activated.connect(self.change_profile)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('脱敏模板'))
+        row.addWidget(self.profile, 1)
+        finding_layout.addLayout(row)
         self.policy_date = QCheckBox('同时隐藏日期')
         self.policy_amount = QCheckBox('同时隐藏金额')
         self.policy_region = QCheckBox('同时隐藏行政区划')
@@ -710,9 +774,12 @@ class MainWindow(QMainWindow):
         self.finding_count=QLabel('识别后显示待复核内容');self.finding_count.setObjectName('subtle')
         finding_layout.addWidget(self.finding_count)
         self.findings=QTableWidget(0,3);self.findings.setHorizontalHeaderLabels(['替换','原词','类型'])
-        self.findings.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+        # ResizeToContents scans thousands of account rows on each update of a visible table.
+        self.findings.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Fixed)
+        self.findings.setColumnWidth(0, 46)
         self.findings.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
-        self.findings.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
+        self.findings.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Fixed)
+        self.findings.setColumnWidth(2, 72)
         self.findings.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.findings.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.findings.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);self.findings.verticalHeader().hide()
@@ -725,11 +792,15 @@ class MainWindow(QMainWindow):
         pager.addWidget(self.previous_occurrence_btn);pager.addWidget(self.next_occurrence_btn);positions.addLayout(pager)
         self.inspector_tabs.addTab(positions_host,'同项位置')
         seals_host=QWidget();seals=QVBoxLayout(seals_host);seals.setContentsMargins(4,6,4,4)
-        seal_label=QLabel('印章与骑缝章 · 取消勾选可恢复区域');seal_label.setWordWrap(True);seals.addWidget(seal_label)
+        seal_label=QLabel('印章、骑缝章、二维码和条形码。取消勾选会保留该区域。');seal_label.setWordWrap(True);seals.addWidget(seal_label)
         self.visual_regions=QListWidget();self.visual_regions.itemChanged.connect(self.visual_region_changed)
         self.visual_regions.currentItemChanged.connect(self.locate_visual_region);seals.addWidget(self.visual_regions,1)
-        self.visual_detect_btn=button('重新检查印章 / 骑缝章',self.detect_visuals);seals.addWidget(self.visual_detect_btn)
-        self.inspector_tabs.addTab(seals_host,'印章')
+        self.visual_detect_btn=button('重新检查印章和条码',self.detect_visuals);seals.addWidget(self.visual_detect_btn)
+        self.inspector_tabs.addTab(seals_host,'图像')
+        self.risks = RiskPanel()
+        self.inspector_tabs.addTab(self.risks, '风险')
+        self.risks.locate.connect(self.locate_risk)
+        self.risks.decide.connect(self.review)
         self.token_label=QLabel('选中条目可查看唯一占位符和原文位置。');self.token_label.setWordWrap(True)
         self.token_label.setTextFormat(Qt.TextFormat.PlainText)
         self.token_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);self.token_label.setObjectName('subtle')
@@ -738,6 +809,7 @@ class MainWindow(QMainWindow):
         self.split_btn=button('同名分开处理',self.split_finding)
         self.link_btn=button('关联全称 / 简称',self.link_entity)
         for control in (self.manual_btn,self.split_btn,self.link_btn):layout.addWidget(control)
+        self.inspector_tabs.currentChanged.connect(self.inspector_changed)
 
     def eventFilter(self,watched,event):
         if hasattr(self,'files') and watched is self.files.viewport() and event.type()==QEvent.Type.Resize:
@@ -782,8 +854,77 @@ class MainWindow(QMainWindow):
         self.navigate('materials')
 
     def toggle_findings(self):
-        self.right_panel.setVisible(self.right_panel.isHidden())
+        if self.inspector_tabs.currentWidget() == self.risks:
+            self.inspector_tabs.setCurrentIndex(0)
+            self.right_panel.show()
+        else:
+            self.right_panel.setVisible(self.right_panel.isHidden())
         self.focus_mode=self.right_panel.isHidden()
+
+    def inspector_changed(self, *_):
+        risk_view = self.inspector_tabs.currentWidget() == self.risks
+        self.inspector_title.setText('风险复核' if risk_view else '敏感项与替换字典')
+        for widget in (self.entity_detail, self.toggle_here_btn, self.scope_btn,
+                       self.resegment_btn, self.reselect_btn, self.token_label,
+                       self.manual_btn, self.split_btn, self.link_btn):
+            widget.setVisible(not risk_view)
+        if not risk_view:
+            self.highlight_regions()
+
+    def open_risks(self):
+        if self.inspector_tabs.currentWidget() == self.risks and not self.right_panel.isHidden():
+            self.right_panel.hide()
+            self.focus_mode = True
+            return
+        self.right_panel.show()
+        self.focus_mode = False
+        self.inspector_tabs.setCurrentWidget(self.risks)
+        if self.risks.items.count():
+            self.locate_risk(*self.risks.items.item(0).data(Qt.ItemDataRole.UserRole))
+
+    def step_risk(self, step):
+        if self.current_page == 'review' and self.risks.isEnabled():
+            self.risks.move(step)
+
+    def locate_risk(self, doc_id, risk_id):
+        if doc_id != self.current_id:
+            index = self.document_picker.findData(doc_id)
+            if index < 0:
+                return
+            self.document_picker.setCurrentIndex(index)
+        self.right_panel.show()
+        self.focus_mode = False
+        self.inspector_tabs.setCurrentWidget(self.risks)
+        self.risks.focus_record(doc_id, risk_id)
+        doc = self.selected_doc() or {}
+        risk = self.risks.records.get((doc_id, risk_id))
+        if not risk:
+            return
+        finding = self.finding_by_id(risk.get('finding_id'))
+        if finding:
+            self.select_review_finding(finding['id'], locate=True)
+            return
+        region = next((r for r in doc.get('visual_regions', [])
+                       if r['id'] == risk.get('region_id')), risk)
+        page = region.get('page')
+        if region.get('media'):
+            page = next((i for i, p in enumerate(doc.get('pages', []))
+                         if p.get('media') == region['media']), None)
+        if isinstance(page, int) and 0 <= page < len(self.original_page.pages) and region.get('bbox'):
+            self.original_page.go(page)
+            self.original_page.canvas.highlight([region['bbox']], reveal=True)
+            self.tabs.setCurrentIndex(0)
+        elif risk.get('segment_id'):
+            # A new suggestion is not a dictionary entry. Use its source span only for navigation.
+            anchor = {**risk, 'id': 'risk:' + risk_id}
+            self.locate_selected_finding(anchor)
+            if self.tabs.currentIndex() == 0:
+                rects = self.finding_locations(doc, anchor)
+                self.original_page.canvas.highlight(
+                    [r['bbox'] for r in rects if r['page'] == self.original_page.index], reveal=True)
+        elif isinstance(page, int):
+            self.original_page.go(page)
+            self.tabs.setCurrentIndex(0)
 
     def set_focus(self, enabled):
         self.focus_mode=enabled
@@ -798,6 +939,10 @@ class MainWindow(QMainWindow):
         else: self.set_focus(True);self.showFullScreen()
 
     def leave_focus(self):
+        if self.word_select_btn.isChecked() or self.frame_btn.isChecked():
+            self.word_select_btn.setChecked(False)
+            self.frame_btn.setChecked(False)
+            return
         if self.isFullScreen(): self.showMaximized()
         self.set_focus(False)
 
@@ -879,7 +1024,7 @@ class MainWindow(QMainWindow):
         else: self.status_label.setText('未找到尚未标记的相同原词。')
 
     def detect_visuals(self):
-        if self.current_id: self.submit('detect_visuals',[self.current_id],label='检查印章与页面边缘，改善本地 OCR…')
+        if self.current_id: self.submit('detect_visuals',[self.current_id],label='检查印章、二维码和条形码，复查图片文字…')
 
     def visual_region_changed(self,item):
         if not self.rendering: self.review({'visual_region':{'id':item.data(Qt.ItemDataRole.UserRole),'enabled':item.checkState()==Qt.CheckState.Checked,'reviewed':True}})
@@ -905,7 +1050,7 @@ class MainWindow(QMainWindow):
         return next((f for f in (self.selected_doc() or {}).get('findings',[]) if f['id']==ident),None)
 
     def finding_tooltip(self,finding):
-        entity=next((e for e in self.state.get('entities',[]) if e['id']==finding.get('entity_id')),{})
+        entity=self.entity_index.get(finding.get('entity_id'), {})
         return f'{finding.get("original","")} · {KINDS.get(finding.get("kind"),"敏感项")}\n{entity.get("token","")}\n'+('已取消，可恢复此处' if not finding.get('enabled',True) else '将替换 · 右键可取消此处')
 
     def finding_locations(self,doc,finding):
@@ -1075,6 +1220,7 @@ class MainWindow(QMainWindow):
     def dispatch(self):
         if self.worker_ready and not self.active and self.pending:
             self.active = self.pending.popleft()
+            self.progress.setRange(0, 0)
             self.active['id'] = self.bridge.send(self.active['method'], self.active['args'], self.active['kwargs'])
             self.status_label.setText(self.active['label'])
         self.sync_enabled()
@@ -1095,6 +1241,14 @@ class MainWindow(QMainWindow):
                 self.active = None
                 self.pending.clear()
                 self.status_label.setText(event.get('message', '本地进程未启动'))
+            elif event.get('event') == 'progress':
+                if self.active and event.get('id') == self.active.get('id'):
+                    done, total = event.get('done', 0), event.get('total', 0)
+                    self.progress.setRange(0, total)
+                    self.progress.setValue(done)
+                    label = event.get('message') or self.active['label']
+                    suffix = f'  ·  {done}/{total}' if total and f'{done}/{total}' not in label else ''
+                    self.status_label.setText(label + suffix)
             elif event.get('event') == 'result':
                 command = self.active
                 if command is None or command.get('id') != event.get('id'):
@@ -1121,6 +1275,8 @@ class MainWindow(QMainWindow):
         if method == 'status' and isinstance(value, dict):
             self.state['resources'] = value
         if method in ('open_project', 'create_project'):
+            self.last_failed = None
+            self.retry_btn.hide()
             password = command.get('context', {}).get('password')
             path = self.state.get('project', {}).get('path')
             if path and password:
@@ -1136,6 +1292,8 @@ class MainWindow(QMainWindow):
         if method == 'restore':
             self.restored = value.get('restored', value) if isinstance(value, dict) else self.state.get('restored', {})
         if method == 'close':
+            self.last_failed = None
+            self.retry_btn.hide()
             self.state = {'documents': [], 'entities': []}
             self.credentials = self.current_id = self.restored = None
             self.worker_ready = False
@@ -1147,10 +1305,23 @@ class MainWindow(QMainWindow):
         if method in ('open_project','create_project','import_file','import_text','close'):
             self.navigate('materials')
         self.status_label.setText('已完成 · 所有文件处理均在本机')
+        if method == 'enhance':
+            target = next((d for d in self.state['documents'] if d['id'] == command['args'][0]), {})
+            status = target.get('enhancement') or {}
+            if status.get('status') == 'complete':
+                self.status_label.setText('增强识别已完成。新增建议需在风险复核中确认。')
+                if target.get('id') == self.current_id and target.get('risks'):
+                    self.inspector_tabs.setCurrentWidget(self.risks)
+                    self.right_panel.show()
+                    self.focus_mode = False
+            else:
+                self.status_label.setText('增强识别未完成。请重试，或在“工具”中放弃本次增强识别。')
         if method == 'update_review' and any(isinstance(arg, dict) and 'link' in arg for arg in command.get('args', [])):
             self.status_label.setText('别名关系会写入配套 AI 文本，请与文件一并提供给准典。')
         if method=='update_review':
             args=command.get('args',[]);updates=args[1] if len(args)>1 and isinstance(args[1],dict) else {}
+            if updates.get('risk_decision'):
+                self.status_label.setText('决定已保存。继续复核，或取消“仅看未处理项”查看和撤销决定。')
             if updates.get('replace_finding'):
                 oldid=updates['replace_finding']['finding_id']
                 if args[0]==self.current_id:
@@ -1198,14 +1369,19 @@ class MainWindow(QMainWindow):
         self.project_label.setText(project.get('name', '尚未打开事项'))
         self.project_label.setToolTip(project.get('name','尚未打开事项'))
         docs = self.state.get('documents', [])
+        profile = self.state.get('policy', {}).get('profile', 'general')
+        profile_title = PROFILES.get(profile, PROFILES['general'])[0]
         self.empty_note.setText('还没有材料，请导入文件或粘贴文字' if project else '创建或打开事项后，导入需要脱敏的材料')
         self.materials_empty.setVisible(not docs)
         self.materials_empty.setGeometry(self.files.viewport().rect())
-        self.count_label.setText(f'{len(docs)} 份材料 · 字典版本 {project.get("revision", 0)}' if project else '新建或打开一个本地加密事项')
+        self.count_label.setText(f'{profile_title}  ·  {len(docs)} 份材料  ·  字典版本 {project.get("revision", 0)}' if project else '新建或打开一个本地加密事项')
         self.files.clear()
         self.document_picker.clear()
         for doc in docs:
             status = STATES.get(doc.get('status'), doc.get('status', '待处理'))
+            total, left, high = risk_counts(doc)
+            if total:
+                status += f'  ·  风险已处理 {total-left}/{total}  ·  高风险待处理 {high}'
             item = QListWidgetItem(f'{doc.get("name", "未命名材料")}\n{str(doc.get("kind", "")).upper()}  ·  {status}')
             item.setData(Qt.ItemDataRole.UserRole, doc['id'])
             self.files.addItem(item)
@@ -1230,23 +1406,47 @@ class MainWindow(QMainWindow):
         selected_finding_id = selected_finding.get('id') if selected_finding else None
         self.rendering = True
         doc = self.selected_doc() or {}
+        self.entity_index = {entity['id']: entity for entity in self.state.get('entities', [])}
+        self.risks.bind(self.state.get('documents', []), self.current_id)
+        total, left, high = risk_counts(doc)
+        self.risk_toggle.setText(f'高风险 {high}' if high else f'待复核 {left}' if left else '风险复核')
+        self.risk_toggle.setToolTip(f'风险复核 · 本文件已处理 {total-left}/{total} 项\nF8 下一处风险，Shift+F8 上一处风险')
         candidate = doc.get('candidate') or {}
         self.document_picker.blockSignals(True)
         self.document_picker.setCurrentIndex(self.document_picker.findData(self.current_id))
         self.document_picker.blockSignals(False)
         if doc.get('id')!=self.last_text_document:
+            self.word_select_btn.setChecked(False)
+            self.frame_btn.setChecked(False)
             self.last_text_document=doc.get('id')
             self.selected_finding_id=self.selected_entity_id=self.hovered_finding_id=None
             selected_finding_id=None
             for pane in (self.original_page,self.result_page):
                 pane.index=0;pane.canvas.fit_mode='width'
-            self.tabs.setCurrentIndex(0 if doc.get('pages') else 2 if doc.get('kind')=='xlsx' else 1)
+            self.tabs.setCurrentIndex(2 if doc.get('kind') == 'xlsx' else 0 if doc.get('pages') else 1)
         self.doc_label.setText(doc.get('name', '选择材料，开始本地处理'))
-        warnings = issue_text(doc.get('issues', []))
+        codes = [r for r in doc.get('visual_regions', []) if r.get('kind') in ('qr', 'barcode')]
+        codes_resolved = codes and all(r.get('reviewed') for r in codes)
+        warnings = issue_text([item for item in doc.get('issues', []) if not (
+            codes_resolved and isinstance(item, dict) and not item.get('blocking')
+            and item.get('code') == 'code_review')])
+        enhancement = doc.get('enhancement') or {}
+        if enhancement:
+            complete = enhancement.get('status') == 'complete'
+            note = '增强识别完成' if complete else '增强识别未完成，请重试或使用“工具”放弃增强识别'
+            note += f"（{enhancement.get('processed', 0)}/{enhancement.get('total', 0)}）"
+            warnings = '\n'.join(filter(None, [note, enhancement.get('message'), warnings]))
+        if high:
+            warnings = f'请先处理 {high} 处高风险。\n' + warnings
         warnings += ('\n' + issue_text(candidate.get('issues', []))) if candidate.get('issues') else ''
         warnings += ('\n' + issue_text(candidate.get('warnings', []))) if candidate.get('warnings') else ''
-        default_note = '请重新识别并复核；重新检查印章会更新 OCR，手工框选仍保留。' if doc.get('needs_detection') else '请确认敏感项及印章候选，检查签名区域后生成成果。'
-        self.issue_label.setText(warnings.strip() or (default_note if doc else '导入材料后，先识别敏感项，再逐项复核。'))
+        if candidate.get('valid') and doc.get('confirmed') and not high:
+            warnings = '成果已通过残留检查，请在导出前核对。\n' + warnings
+        default_note = ('请先识别并复核文件。' if doc.get('needs_detection') else
+                        '请核对敏感项、图像和签名区域。' if doc.get('pages') else
+                        '请核对敏感项和待处理建议，再生成脱敏成果。')
+        single_line = '  ·  '.join(line.strip() for line in warnings.splitlines() if line.strip())
+        self.issue_label.setText(single_line or (default_note if doc else '导入材料后，先识别敏感项，再逐项复核。'))
         self.issue_label.setToolTip(self.issue_label.text())
         self.original_page.set_pages(doc.get('pages', []))
         self.result_page.set_pages(candidate.get('pages', []))
@@ -1275,9 +1475,9 @@ class MainWindow(QMainWindow):
         self.sheet_picker.addItems(names)
         if current_sheet in names:
             self.sheet_picker.setCurrentText(current_sheet)
-        self.findings.setRowCount(0)
+        self.findings.clearContents()
+        self.findings.setRowCount(len(doc.get('findings', [])))
         for row, finding in enumerate(doc.get('findings', [])):
-            self.findings.insertRow(row)
             enabled = QTableWidgetItem()
             flags=Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
             if not finding.get('superseded'):flags|=Qt.ItemFlag.ItemIsUserCheckable
@@ -1291,15 +1491,17 @@ class MainWindow(QMainWindow):
         self.finding_count.setText(f'{n} 处识别结果 · 可取消误报或补充遗漏')
         self.visual_regions.clear()
         for region in doc.get('visual_regions',[]):
-            label='骑缝章' if region.get('kind')=='edge_seal' else '印章'
+            label={'edge_seal': '骑缝章', 'barcode': '条形码', 'qr': '二维码'}.get(region.get('kind'), '印章')
             location=f'第 {region["page"]+1} 页' if 'page' in region and not region.get('media') else '内嵌图片'
             item=QListWidgetItem(f'{location} · {label}'+(' · 待复核' if not region.get('reviewed') else ''))
             item.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsSelectable|Qt.ItemFlag.ItemIsUserCheckable)
             item.setData(Qt.ItemDataRole.UserRole,region['id'])
             item.setCheckState(Qt.CheckState.Checked if region.get('enabled',True) else Qt.CheckState.Unchecked)
             self.visual_regions.addItem(item)
-        self.findings_toggle.setText(f'敏感项 {n} / 印章 {len(doc.get("visual_regions",[]))}')
+        self.findings_toggle.setText(f'敏感项 {n} / 图像 {len(doc.get("visual_regions",[]))}')
         policy = doc.get('policy', self.state.get('policy', {}))
+        self.profile.setCurrentIndex(max(0, self.profile.findData(policy.get('profile', 'general'))))
+        self.profile.setToolTip('切换整个事项的脱敏模板。' + PROFILES[self.profile.currentData()][1])
         for box, key in ((self.policy_date, 'dates'), (self.policy_amount, 'amounts'), (self.policy_region, 'regions')):
             box.setChecked(bool(policy.get(key, False)))
         restored = self.restored or self.state.get('restored') or {}
@@ -1323,9 +1525,9 @@ class MainWindow(QMainWindow):
                     self.findings.selectRow(row)
                     break
             self.findings.blockSignals(False)
-        if doc.get('kind') == 'xlsx':
+        if doc.get('kind') == 'xlsx' and self.tabs.currentIndex() == 0 and not doc.get('pages'):
             self.tabs.setCurrentIndex(2)
-        elif doc and not doc.get('pages'):
+        elif doc and doc.get('kind') != 'xlsx' and not doc.get('pages'):
             self.tabs.setCurrentIndex(1)
         if doc.get('pages') and not self.auto_focused:
             self.auto_focused=True;self.set_focus(True)
@@ -1346,8 +1548,10 @@ class MainWindow(QMainWindow):
             b.setEnabled(ready and project)
         for b in (self.detect_btn, self.confirm_btn, self.generate_btn, self.manual_btn, self.mark_selection_btn, self.mark_all_btn, self.split_btn, self.link_btn, self.edit_text_btn):
             b.setEnabled(ready and bool(doc))
-        for b in (self.policy_date, self.policy_amount, self.policy_region):
+        for b in (self.profile, self.policy_date, self.policy_amount, self.policy_region):
             b.setEnabled(ready and bool(doc))
+        self.risk_toggle.setEnabled(ready and bool(doc))
+        self.risks.setEnabled(ready and bool(doc))
         self.findings.setEnabled(ready)
         self.visual_regions.setEnabled(ready)
         self.visual_detect_btn.setEnabled(ready and bool(doc) and bool(doc.get('pages')))
@@ -1360,12 +1564,30 @@ class MainWindow(QMainWindow):
         self.previous_occurrence_btn.setEnabled(self.occurrences.count()>1)
         self.next_occurrence_btn.setEnabled(self.occurrences.count()>1)
         candidate = (doc or {}).get('candidate') or {}
-        review_possible=ready and bool(doc) and not doc.get('needs_detection') and not any(isinstance(item,dict) and item.get('blocking') for item in doc.get('issues',[]))
+        scanned = ready and bool(doc) and not doc.get('needs_detection') and not any(
+            isinstance(item,dict) and item.get('blocking') for item in doc.get('issues',[]))
+        has = (self.state.get('resources') or {}).get('has') or {}
+        incomplete = ((doc or {}).get('enhancement') or {}).get('status') in ('incomplete', 'running')
+        self.enhance_btn.setVisible(bool(has.get('ready')) or incomplete)
+        self.enhance_btn.setText('重试增强' if incomplete else '增强识别')
+        self.enhance_btn.setEnabled(scanned and bool(has.get('ready')))
+        self.enhance_btn.setToolTip('使用本机 HaS Q4 复查整份文件，新增项待人工采纳。' if has.get('ready')
+                                    else has.get('message', '当前运行包未提供增强模型'))
+        self.discard_enhancement.setVisible(incomplete)
+        self.discard_enhancement.setEnabled(incomplete and ready)
+        high = risk_counts(doc or {})[2]
+        visual_pending = any(not r.get('reviewed') for r in (doc or {}).get('visual_regions', []))
+        review_possible = scanned and not high and not incomplete and not visual_pending
+        self.confirm_btn.setToolTip('请先处理高风险项' if high or visual_pending else '请先重试或放弃增强识别' if incomplete else '')
         self.confirm_btn.setEnabled(review_possible)
         export_ready=review_possible and bool(doc.get('confirmed')) and bool(candidate.get('valid'))
         self.export_btn.setEnabled(export_ready)
         self.copy_btn.setEnabled(export_ready and bool(candidate.get('text')))
         current_page = self.original_page.pages[self.original_page.index] if self.original_page.pages else {}
+        self.word_select_btn.setVisible(bool(current_page))
+        self.word_select_btn.setEnabled(ready and bool(current_page))
+        if not self.word_select_btn.isEnabled():
+            self.word_select_btn.setChecked(False)
         self.frame_btn.setEnabled(ready and bool(doc) and bool(doc.get('pages')) and (doc.get('kind') in ('pdf', 'image') or bool(current_page.get('media'))))
         self.generate_btn.setEnabled(review_possible and bool(doc.get('confirmed')))
         self.recalculate_btn.setEnabled(ready and bool(doc) and doc.get('kind') == 'xlsx')
@@ -1383,7 +1605,9 @@ class MainWindow(QMainWindow):
         dialog = CredentialDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             password = dialog.password.text()
-            self.submit('create_project', [dialog.name.text().strip(), password], label='创建加密事项…', context={'password': password})
+            self.submit('create_project', [dialog.name.text().strip(), password],
+                        kwargs={'profile': dialog.profile.currentData()}, label='创建加密事项…',
+                        context={'password': password})
 
     def open_project(self):
         from .storage import app_home
@@ -1420,6 +1644,32 @@ class MainWindow(QMainWindow):
     def detect_current(self):
         if self.current_id:
             self.submit('detect', [self.current_id], label='正在本地识别敏感信息…')
+
+    def enhance_current(self):
+        if self.current_id and self.enhance_btn.isEnabled():
+            self.submit('enhance', [self.current_id], label='正在本机加载 HaS 模型，逐段复查本文件…')
+
+    def return_to_standard(self):
+        if QMessageBox.question(self, '放弃增强识别',
+                                '本次增强识别尚未完成。确定放弃本次补查并按标准模式复核吗？',
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.review({'discard_enhancement': True})
+
+    def change_profile(self):
+        if self.rendering:
+            return
+        previous = self.state.get('policy', {}).get('profile', 'general')
+        target = self.profile.currentData()
+        self.profile.setCurrentIndex(max(0, self.profile.findData(previous)))
+        if previous == target:
+            return
+        title, description = PROFILES[target]
+        if QMessageBox.question(self, '切换整个事项的脱敏模板',
+                                f'{title}\n{description}\n\n此变更适用于事项内所有文件，需要重新识别和复核。继续吗？',
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.review({'policy': {'profile': target}})
 
     def detect_all(self):
         docs = self.state.get('documents', [])
@@ -1489,7 +1739,8 @@ class MainWindow(QMainWindow):
                 b=span['qtstart']+len(span['text'][:bisect_left(span['source_offsets'],finding['end'])].encode('utf-16-le'))//2
                 cursor.setPosition(a);cursor.setPosition(b,QTextCursor.MoveMode.KeepAnchor)
                 self.original_text.setTextCursor(cursor);self.original_text.ensureCursorVisible()
-            self.status_label.setText('此处暂不能可靠定位到原页面，已切换纯文字复核。')
+            self.status_label.setText('此处暂不能可靠定位到原页面，已切换纯文字复核。' if doc.get('pages')
+                                      else '已定位到原文中的对应文字。')
 
     def select_source_column(self, column):
         index = self.source_sheet_model.index(0, column)
@@ -1571,6 +1822,9 @@ class MainWindow(QMainWindow):
         if not marks:
             QMessageBox.information(self,'添加脱敏项','请在连续全文中选中文字；也可搜索原词后标记全文相同内容。')
             return
+        self.add_marks(marks)
+
+    def add_marks(self, marks):
         doc=self.selected_doc();kept=[]
         for mark in marks:
             overlaps=[f for f in doc.get('findings',[]) if f.get('enabled',True) and f['segment_id']==mark['segment_id'] and mark['start']<f['end'] and mark['end']>f['start']]
@@ -1601,10 +1855,62 @@ class MainWindow(QMainWindow):
             self.review({'link': {'entity_id': finding['entity_id'], 'target_id': targets[labels.index(label)]['id']}})
 
     def toggle_frame(self, active):
-        self.original_page.canvas.set_draw_mode(active)
+        if active:
+            self.word_select_btn.setChecked(False)
+        self.original_page.canvas.set_draw_mode(active or self.word_select_btn.isChecked(),
+                                                text=self.word_select_btn.isChecked())
         if active:
             self.tabs.setCurrentIndex(0)
             self.status_label.setText('在原件页面拖动框选；区域将永久遮蔽，原件仍保留在本机。')
+
+    def selection_help(self):
+        QMessageBox.information(self, '选词和遮蔽',
+            '选择“拖选文字”后，在原件拖出一个框，核对选中文字并指定类型。'
+            '按 Enter 可把相邻的两个名称分开。无法定位时可在纯文字复核中选词。\n\n'
+            '右键点击原有标记可以取消或修正。图章、签名等图像内容请用“框选遮蔽”。'
+            'Esc 退出拖选或框选。')
+
+    def toggle_word_selection(self, active):
+        if active:
+            self.frame_btn.setChecked(False)
+            self.tabs.setCurrentIndex(0)
+            self.status_label.setText('请在原件拖选文字。松开鼠标后可核对、拆分和标记。')
+        self.original_page.canvas.set_draw_mode(active or self.frame_btn.isChecked(), text=active)
+
+    def page_dragged(self, bbox):
+        if self.frame_btn.isChecked():
+            self.add_region(bbox)
+            return
+        if not self.word_select_btn.isChecked() or not self.current_id:
+            return
+        self.word_select_btn.setChecked(False)
+        selections = page_selections(self.selected_doc(), self.original_page.index, bbox)
+        if not selections:
+            self.status_label.setText('未定位到可靠文字。请切换到纯文字复核，或使用“框选遮蔽”处理图片区域。')
+            return
+        pieces = []
+        for part in selections:
+            text = self.text_span_by_id[part['segment_id']]['segment']['text']
+            pieces.append(text[part['start']:part['end']])
+        dialog = ResegmentDialog('\n'.join(pieces), self.manual_kind.currentData(), self)
+        dialog.setWindowTitle('核对原件选区')
+        dialog.apply_btn.setText('标记选中文字')
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        marks = []
+        offset = 0
+        for part, text in zip(selections, pieces):
+            for item in dialog.parts:
+                if offset <= item['start'] < item['end'] <= offset + len(text):
+                    marks.append({'segment_id': part['segment_id'], 'kind': item['kind'],
+                                  'start': part['start'] + item['start'] - offset,
+                                  'end': part['start'] + item['end'] - offset})
+            offset += len(text) + 1
+        if len(marks) != len(dialog.parts):
+            self.status_label.setText('选区无法可靠定位，请在纯文字复核中重新选词。')
+            return
+        self.manual_kind.setCurrentIndex(dialog.kind_picker.currentIndex())
+        self.add_marks(marks)
 
     def add_region(self, bbox):
         if self.current_id:
@@ -1681,7 +1987,9 @@ class MainWindow(QMainWindow):
                 rows.append(f'{names.get(key, key)}：' + str(value.get('message', value.get('status', '可用' if value.get('ready', value.get('available')) else '需检查'))))
             else:
                 rows.append(f'{key}：{value}')
-        QMessageBox.information(self, '离线资源状态', ('资源完整，可进行本地处理。' if status.get('ready') else '资源尚未全部就绪；缺失能力不会自动联网下载。') + '\n\n' + '\n'.join(rows))
+        has = status.get('has') or {}
+        rows.append('HaS Q4 增强识别（可选）  ' + (has.get('message') or ('就绪' if has.get('ready') else '本运行包未提供')))
+        QMessageBox.information(self, '离线资源状态', ('标准资源完整，可进行本地处理。' if status.get('ready') else '资源尚未全部就绪，不会自动联网下载。') + '\n\n' + '\n'.join(rows))
 
     def cancel_work(self):
         self.reopen = self.credentials

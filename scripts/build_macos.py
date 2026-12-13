@@ -70,7 +70,7 @@ def isolated_environment():
     return environment
 
 
-def pyinstaller_command(work, destination, identity=None, entitlements=None):
+def pyinstaller_command(work, destination, identity=None, entitlements=None, optional=None):
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
                '--windowed', '--onedir', '--noupx', '--target-arch', 'arm64',
                '--name', APP_NAME, '--osx-bundle-identifier', 'com.zhundian.localredactor',
@@ -80,6 +80,7 @@ def pyinstaller_command(work, destination, identity=None, entitlements=None):
                '--collect-data', 'local_redactor', '--collect-all', 'pypdfium2',
                '--collect-all', 'rapidocr_onnxruntime', '--collect-all', 'tokenizers',
                '--collect-binaries', 'onnxruntime', '--collect-data', 'onnxruntime']
+    command.extend(optional or ['--exclude-module','llama_cpp'])
     for name in ('torch', 'transformers', 'onnx', 'onnxruntime.quantization', 'pytest'):
         command.extend(('--exclude-module', name))
     if identity:
@@ -149,12 +150,15 @@ def sign_office(office, identity=None):
     verify_signature(office)
 
 
-def finalize_app(app, source_resources, version, identity=None, entitlements=None):
+def finalize_app(app, source_resources, version, identity=None, entitlements=None, has_staging=None):
     from build_release import write_manifest
 
     resources = app / 'Contents/Resources/resources'
     # ditto retains executable modes, framework symlinks, and the .app structure.
     run(['/usr/bin/ditto', source_resources, resources])
+    if has_staging is not None:
+        import prepare_has
+        prepare_has.bundle(resources, has_staging)
     office = resources / 'libreoffice/LibreOffice.app'
     if not (office / 'Contents/MacOS/soffice').is_file():
         raise RuntimeError('Mac LibreOffice 未完整复制到应用内。')
@@ -288,6 +292,7 @@ def create_dmg(app, destination, work, version, identity=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--preflight-only', action='store_true')
+    parser.add_argument('--with-has', action='store_true', help='Internal HaS evaluation build only.')
     parser.add_argument('--codesign-identity', help='Optional Developer ID Application identity already in the Mac keychain')
     parser.add_argument('--entitlements', type=Path)
     args = parser.parse_args(argv)
@@ -301,7 +306,7 @@ def main(argv=None):
 
     run_id = datetime.now().strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6]
     work = ROOT / 'build/macos' / run_id
-    destination = ROOT / 'dist/macos' / run_id
+    destination = ROOT / ('dist/enhanced/macos' if args.with_has else 'dist/macos') / run_id
     work.mkdir(parents=True)
     destination.mkdir(parents=True)
     report_file = destination / 'macos-build-report.json'
@@ -320,18 +325,27 @@ def main(argv=None):
     try:
         print('1/6 准备离线模型、字体、转换器和许可清单。', flush=True)
         resources = prepare()
+        if (resources/'has').exists():
+            raise RuntimeError('Optional HaS assets must be staged outside shared resources.')
+        optional = has_staging = None
+        if args.with_has:
+            import prepare_has
+            has_staging = work/'has-python'
+            prepare_has.extract(has_staging)
+            optional = prepare_has.pyinstaller_args(has_staging)
+            report['internal_only'] = True
         version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
         report['stage'] = 'native-regression'; save()
         print('执行 Mac 原生回归测试（含取消进程和本地加密存储）。', flush=True)
         report['native_regression'] = run_native_tests(destination)
         report['stage'] = 'pyinstaller'; save()
         print('2/6 构建 Apple Silicon 应用。', flush=True)
-        run(pyinstaller_command(work, destination, args.codesign_identity, args.entitlements),
+        run(pyinstaller_command(work, destination, args.codesign_identity, args.entitlements, optional),
             cwd=ROOT, env=build_environment())
         app = destination / f'{APP_NAME}.app'
         print('3/6 嵌入资源、校验 ARM64 架构并完成应用签名。', flush=True)
         report['stage'] = 'signing'; save()
-        finalize_app(app, resources, version, args.codesign_identity, args.entitlements)
+        finalize_app(app, resources, version, args.codesign_identity, args.entitlements, has_staging)
         report['architecture'] = audit_architecture(app)
         # Test a relocated copy, not an app that can accidentally use the checkout.
         with tempfile.TemporaryDirectory(prefix='zhundian-mac-install-') as temp:
@@ -342,6 +356,14 @@ def main(argv=None):
             print('4/6 使用实际安装包执行虚构材料脱敏、导出、还原及界面自检。', flush=True)
             report['selftest'] = run_diagnostic(executable, '--self-test', destination / 'selftest',
                                               'packaged-selftest.json', destination / 'selftest-launch')
+            if args.with_has:
+                diagnostic = destination / 'has-test'
+                run([executable, '--has-self-test', diagnostic], cwd=temp,
+                    env=isolated_environment(), timeout=180)
+                result = json.loads((diagnostic/'has-self-test.json').read_text(encoding='utf-8'))
+                if not result.get('passed') or result.get('model_sha256') != prepare_has.SHA256:
+                    raise RuntimeError('增强识别自检未通过。')
+                report['has_selftest'] = result
             report['gui_smoke'] = run_diagnostic(executable, '--gui-smoke-test', destination / 'gui-smoke',
                                                'gui-smoke.json', destination / 'gui-launch', timeout=180)
         verify_signature(app)

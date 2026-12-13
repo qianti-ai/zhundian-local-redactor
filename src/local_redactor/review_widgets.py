@@ -157,6 +157,7 @@ class PageCanvas(QGraphicsView, _FindingSupport):
         self.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.image_rect = QRectF()
         self.draw_mode = False
+        self.select_text = False
         self.anchor = None
         self.rubber = None
         self.mark_items = []
@@ -272,8 +273,13 @@ class PageCanvas(QGraphicsView, _FindingSupport):
         return min(matches, key=lambda item: (item['bbox'][2]-item['bbox'][0]) *
                    (item['bbox'][3]-item['bbox'][1])) if matches else None
 
-    def set_draw_mode(self, active):
+    def set_draw_mode(self, active, *, text=False):
+        if self.rubber is not None:
+            self.scene().removeItem(self.rubber)
+            self.rubber = None
+        self.anchor = None
         self.draw_mode = active
+        self.select_text = active and text
         self._press_position = None
         self._pressed_finding_id = ''
         self._right_pressed_finding = ''
@@ -281,14 +287,17 @@ class PageCanvas(QGraphicsView, _FindingSupport):
             self._set_hover(None)
             if self._finding_menu is not None: self._finding_menu.close()
         self.setDragMode(QGraphicsView.DragMode.NoDrag if active else QGraphicsView.DragMode.ScrollHandDrag)
-        self.setCursor(Qt.CursorShape.CrossCursor if active else Qt.CursorShape.ArrowCursor)
+        self.setCursor(Qt.CursorShape.IBeamCursor if self.select_text else
+                       Qt.CursorShape.CrossCursor if active else Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, event):
         if self.draw_mode:
             if event.button() == Qt.MouseButton.LeftButton and not self.image_rect.isEmpty():
                 self.anchor = self.mapToScene(event.position().toPoint())
                 if self.image_rect.contains(self.anchor):
-                    self.rubber = self.scene().addRect(QRectF(self.anchor, self.anchor), QPen(QColor('#bd4f42'), 2), QColor(190, 65, 52, 50))
+                    pen = QPen(QColor('#255f85' if self.select_text else '#bd4f42'), 2)
+                    fill = QColor(39, 107, 155, 56) if self.select_text else QColor(190, 65, 52, 50)
+                    self.rubber = self.scene().addRect(QRectF(self.anchor, self.anchor), pen, fill)
                     self.rubber.setZValue(4)
                     return
                 self.anchor = None
@@ -298,10 +307,15 @@ class PageCanvas(QGraphicsView, _FindingSupport):
         if event.button() == Qt.MouseButton.LeftButton: self._remember_press(event)
         super().mousePressEvent(event)
 
+    def _drag_rect(self, event):
+        rect = QRectF(self.anchor, self.mapToScene(event.position().toPoint())).normalized()
+        if self.select_text and rect.height() < 3:
+            rect = rect.adjusted(0, -1.5, 0, 1.5)
+        return rect.intersected(self.image_rect)
+
     def mouseMoveEvent(self, event):
         if self.anchor is not None and self.rubber is not None:
-            rect = QRectF(self.anchor, self.mapToScene(event.position().toPoint())).normalized().intersected(self.image_rect)
-            self.rubber.setRect(rect)
+            self.rubber.setRect(self._drag_rect(event))
             return
         self._track_drag(event)
         if not self.draw_mode and not event.buttons():
@@ -312,11 +326,11 @@ class PageCanvas(QGraphicsView, _FindingSupport):
 
     def mouseReleaseEvent(self, event):
         if self.anchor is not None and self.rubber is not None:
-            rect = self.rubber.rect()
+            rect = self._drag_rect(event)
             self.scene().removeItem(self.rubber)
             self.rubber = None
             self.anchor = None
-            if rect.width() >= 3 and rect.height() >= 3:
+            if rect.width() >= 3 and rect.height() >= (1 if self.select_text else 3):
                 self.region_selected.emit([round(rect.left(), 2), round(rect.top(), 2), round(rect.right(), 2), round(rect.bottom(), 2)])
             return
         if self.draw_mode:

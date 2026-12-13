@@ -71,7 +71,7 @@ class WindowsJob:
 METHODS = frozenset({
     'status', 'create_project', 'open_project', 'import_file', 'import_text', 'detect',
     'update_review', 'generate', 'export', 'restore', 'save_restored',
-    'backup', 'snapshot', 'close', 'recalculate', 'detect_visuals', 'prepare_review',
+    'backup', 'snapshot', 'close', 'recalculate', 'detect_visuals', 'prepare_review', 'enhance',
 })
 
 
@@ -161,7 +161,13 @@ def worker_main(inbox, outbox, config: dict, engine_factory=None):
             try:
                 if method not in METHODS:
                     raise ValueError('Unsupported local command')
-                value = getattr(engine, method)(*request.get('args', []), **request.get('kwargs', {}))
+                kwargs=dict(request.get('kwargs', {}))
+                if method=='enhance':
+                    def progress(done,total):
+                        outbox.put({'event':'progress','id':ident,'method':'enhance','done':done,'total':total,
+                                    'message':f'本机增强识别 {done}/{total}'})
+                    kwargs['progress']=progress
+                value = getattr(engine, method)(*request.get('args', []), **kwargs)
                 try:
                     state = engine.snapshot() if method != 'close' else {}
                 except Exception:

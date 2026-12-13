@@ -14,7 +14,11 @@ from .textops import apply_edits
 from .detection import Detector
 from .export_checks import verify_ai, verify_cells, detect_numbers
 
-DETECTION_VERSION = 4
+from . import risks, profiles
+from .has import HasScanner
+
+DETECTION_VERSION = 5
+VISUAL_VERSION = 2
 
 
 def digest(path):
@@ -34,26 +38,33 @@ class Engine:
         self.workspace=Workspace(self.base)
         self.runtime=Runtime(Path(resources) if resources else None)
         self.detector=Detector(self.runtime.root)
+        self.has=HasScanner(self.runtime.root)
         self.vault=None; self.restored=None
 
-    def status(self): return self.runtime.status()
+    def status(self):
+        status=self.runtime.status()
+        status['has']=self.has.status()
+        return status
 
     def _state(self):
         if not self.vault: raise RedactorError('project','请先创建或打开事项。')
         return self.vault.data
 
-    def create_project(self,name,password):
+    def create_project(self,name,password,profile='general'):
+        profiles.profile(profile)
+        self.has.close()
         if not name.strip(): raise RedactorError('name','请输入事项名称。')
         if len(password)<8: raise RedactorError('password','事项密码至少需要 8 个字符。')
         if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
         if self.vault: self.vault.close()
         ident=uuid.uuid4().hex
-        state={'id':ident,'name':name.strip(),'revision':1,'counter':0,'entities':[],'documents':[], 'policy':{'dates':False,'amounts':False,'regions':False}}
+        state={'id':ident,'name':name.strip(),'revision':1,'counter':0,'entities':[],'documents':[], 'policy':{'profile':profile,'dates':False,'amounts':False,'regions':False}}
         self.vault=Vault(self.base/'projects'/ident,password,initial=state)
         self.restored=None
         return self.snapshot()
 
     def open_project(self,path,password):
+        self.has.close()
         if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
         path=Path(path)
         if path.suffix.lower() in {'.zip','.zdbackup'}:
@@ -68,16 +79,21 @@ class Engine:
                 for n in names: (target/n).write_bytes(z.read(n))
             path=target
         if self.vault: self.vault.close(); self.vault=None
+        self.has.close()
         self.vault=Vault(path,password)
         self.restored=None
         for doc in self._state()['documents']:
             self._materialize(doc)
             # A fresh preview is always required after reopening; candidate files are not trusted across sessions.
             doc['candidate']=None
-            if doc.get('detection_version',1)<DETECTION_VERSION:
+            if doc.get('enhancement',{}).get('status')=='running':
+                doc['enhancement'].update(status='incomplete',message='上次增强识别被中断，请重试或返回标准识别。')
+            if doc.get('visual_version',0)<VISUAL_VERSION and (doc.get('pages') or doc.get('visual_regions')) and doc['kind']!='text':
+                doc['needs_visual_refresh']=True
+            if doc.get('detection_version',1)<DETECTION_VERSION or doc.get('needs_visual_refresh'):
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
-                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新，包含银行账号列及分组写法。请重新识别补查遗漏；已保存的人工复核与历史还原字典仍保留。','blocking':False})
+                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新，包含银行账号、图片定位和二维码检查。请重新识别补查遗漏；已保存的人工复核与历史还原字典仍保留。','blocking':False})
         return self.snapshot()
 
     def _save(self): self.vault.save()
@@ -88,6 +104,7 @@ class Engine:
         raise RedactorError('document','找不到所选文件。')
 
     def _invalidate(self,doc):
+        if doc.get('risks'):risks.sync(doc)
         doc['candidate']=None; doc['confirmed']=False
         if doc.get('status') not in {'imported','failed'}: doc['status']='review'
         doc['revision']=doc.get('revision',0)+1
@@ -182,7 +199,7 @@ class Engine:
         ident=uuid.uuid4().hex; folder=self.workspace.path/ident; folder.mkdir()
         original=folder/('input'+source.suffix.lower()); shutil.copyfile(source,original)
         doc=self._analyze(original,folder,password)
-        doc.update({'id':ident,'name':source.name,'status':'imported','findings':[],'candidate':None,'confirmed':False,'revision':1,'regions':[], 'original_hash':digest(original),'needs_detection':True})
+        doc.update({'visual_version':VISUAL_VERSION,'id':ident,'name':source.name,'status':'imported','findings':[],'candidate':None,'confirmed':False,'revision':1,'regions':[], 'original_hash':digest(original),'needs_detection':True})
         doc.setdefault('issues',[]); doc.setdefault('pages',[])
         # A file name is sensitive input too; it is never reused as the exported filename.
         doc['segments'].append({'id':'filename','text':source.name,'location':{'filename':True}})
@@ -211,21 +228,25 @@ class Engine:
         for key in ['source_path','segments','pages','issues','metadata','visual_regions']: doc[key]=fresh.get(key,{} if key=='metadata' else [])
         doc['segments'].append({'id':'filename','text':doc['name'],'location':{'filename':True}})
         doc['issues'].append({'code':'recalculated','message':f'已在本机重新计算，{changes} 个内容项发生变化；请重新识别并核对结果。','blocking':False})
-        doc['findings']=[]; doc['needs_detection']=True
+        doc['findings']=[]; doc['needs_detection']=True;doc['risks']=[]; doc.pop('enhancement',None)
         self._invalidate(doc); doc['status']='imported'
         self._persist_assets(doc); self._save(); return self.snapshot()
 
     def detect(self,document_id):
         from .detection import is_valid_organization
         doc=self._document(document_id); state=self._state()
+        if doc.get('needs_visual_refresh'):
+            self.detect_visuals(document_id)
         self.runtime._verify('ner')
+        doc.pop('enhancement',None)
         self._invalidate(doc)
         findings=[]
         predictions=self.detector.find_many(doc['segments'],state['policy'])
+        profiles.apply_profile(doc,state['policy'],predictions)
         if doc['kind']=='xlsx':
             from .ledger import add_accounts
             add_accounts(doc,predictions)
-        learned=[e for e in state['entities'] if e['kind']!='organization' or is_valid_organization(e['original'])]
+        learned=[e for e in state['entities'] if not e.get('inactive') and (e['kind']!='organization' or is_valid_organization(e['original']))]
         lookup={(e['original'],e['kind']):e for e in learned if not e.get('split')}
         known={e['original']:e for e in learned if not e.get('split')}
         literal_words=[word for word in known if not word.isdigit()]
@@ -263,13 +284,53 @@ class Engine:
         # Manual decisions win over automatic/learned spans, including an old
         # merged name. Preserve historical superseded records separately so
         # processing several manual parts cannot delete each other's history.
+        grouped={}
+        for old in preserved:grouped.setdefault(old['segment_id'],[]).append(old)
         findings=[f for f in findings if not any(
             self._finding_overlap(f,old) and (old.get('manual') and not old.get('superseded')
-                or (f['start'],f['end'])==(old['start'],old['end'])) for old in preserved)]
+                or (f['start'],f['end'])==(old['start'],old['end'])) for old in grouped.get(f['segment_id'],[]))]
         findings.extend(preserved)
         doc['findings']=findings; doc['status']='review'; doc['needs_detection']=False;doc['detection_version']=DETECTION_VERSION
         doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
+        risks.rebuild(doc)
         self._save(); return self.snapshot()
+
+    def enhance(self,document_id,*,progress=None):
+        doc=self._document(document_id)
+        if doc.get('needs_detection'):
+            raise RedactorError('detect_first','请先完成标准识别。')
+        self._invalidate(doc)
+        doc['risks']=[r for r in doc.get('risks',[]) if r['source']!='has']
+        status=doc['enhancement']={'status':'running','processed':0,'total':0,'message':'本机正在补查。'}
+        self._save()  # Cancellation kills the worker. Reopening must not report success.
+        revision=doc['revision']
+        def advance(done,total):
+            status.update(processed=done,total=total)
+            if progress:progress(done,total)
+        try:
+            result=self.has.scan(doc['segments'],doc['findings'],progress=advance)
+            if not result.get('complete') or doc['revision']!=revision:
+                raise RedactorError('has_incomplete','内容或识别结果不完整，请重试。')
+            segments={s['id']:s['text'] for s in doc['segments']}
+            pending=[]
+            for candidate in result['candidates']:
+                a,b=candidate['start'],candidate['end']
+                text=segments.get(candidate['segment_id'],'')
+                if not 0<=a<b<=len(text) or text[a:b]!=candidate['original']:
+                    raise RedactorError('has_anchor','无法验证增强识别位置，请重试。')
+                reason='与原有选区冲突，请核对并在原文中调整。' if candidate.get('conflict') else '增强识别建议补标，请核对原文。'
+                pending.append({**candidate,'level':'medium','decision':'pending','reason':reason,'action_label':'采纳并脱敏'})
+            doc['risks'].extend(pending)
+            status.update(status='complete',processed=result['chunks'],total=result['chunks'],
+                          message=f"新增 {len(pending)} 个建议，{result['unmatched']} 个无法定位的模型输出已丢弃，{result['skipped_numeric']} 段纯数字沿用规则。")
+            self._save()
+            return self.snapshot()
+        except Exception as exc:
+            status.update(status='incomplete',message='增强识别未完成，请重试或返回标准识别。')
+            doc['risks']=[r for r in doc['risks'] if r['source']!='has']
+            self._save()
+            if isinstance(exc,RedactorError):raise
+            raise RedactorError('has_failed',status['message']) from None
 
     def detect_visuals(self,document_id):
         """Reanalyse a local copy to add seal review and improved OCR to existing matters."""
@@ -279,6 +340,8 @@ class Engine:
         folder=self.workspace.path/doc['id']/('scan-'+uuid.uuid4().hex[:8])
         fresh=self._analyze(Path(doc['source_path']),folder)
         old_segments={s['id']:s for s in doc['segments']}
+        old_findings=list(doc['findings'])
+        old_visuals=list(doc.get('visual_regions',[]))
         def same_site(before,after):
             a=before.get('location',{});b=after.get('location',{})
             return all(a.get(k)==b.get(k) for k in ('page','media','bbox','part','paragraph','cell','sheet_index'))
@@ -291,7 +354,23 @@ class Engine:
         doc['segments'].append({'id':'filename','text':doc['name'],'location':{'filename':True}})
         current={s['id']:s for s in doc['segments']}
         doc['findings']=[f for f in doc['findings'] if f['segment_id'] in current and f['segment_id'] in old_segments and same_site(old_segments[f['segment_id']],current[f['segment_id']]) and current[f['segment_id']]['text'][f['start']:f['end']]==f['original']]
-        doc['needs_detection']=True
+        doc.update(needs_detection=True,visual_version=VISUAL_VERSION,needs_visual_refresh=False)
+        doc.pop('enhancement',None)
+        doc['risks']=[]
+        def location(x):
+            return (x.get('page'),x.get('media'),x.get('kind'),tuple(x.get('bbox',())))
+        candidates={location(v):v for v in doc.get('visual_regions',[])}
+        carried={f['id'] for f in doc['findings']}
+        changed=sum(1 for f in old_findings if f['id'] not in carried and
+                    (f.get('manual') or f.get('reviewed') or not f.get('enabled',True)))
+        for old in old_visuals:
+            if not old.get('reviewed'):continue
+            new=candidates.get(location(old))
+            if new:new.update(reviewed=True,enabled=old.get('enabled',True))
+            else:changed+=1
+        if changed:
+            doc.setdefault('migration_risks',[]).append(risks.risk('migration',
+                f'重新识别后有 {changed} 条旧复核决定无法对应原位置，请对照原件重新标记，核对完再点明确保留。',level='high',original='旧版位置变化',action_label='请先补标'))
         doc['issues'].append({'code':'visual_rescanned','message':'已重新检查印章并更新扫描文字，请重新识别、核对文字及印章候选后确认。','blocking':False})
         self._invalidate(doc);self._persist_assets(doc);self._save()
         return self.snapshot()
@@ -398,6 +477,17 @@ class Engine:
 
     def update_review(self,document_id,updates):
         doc=self._document(document_id); state=self._state()
+        if 'risk_decision' in updates:
+            if doc.get('needs_detection'):raise RedactorError('detect_first','请先完成自动识别。')
+            risks.decide(self,doc,updates['risk_decision'])
+            self._invalidate(doc);self._save()
+            return self.snapshot()
+        if updates.get('discard_enhancement'):
+            self._invalidate(doc)
+            doc.pop('enhancement',None)
+            doc['risks']=[r for r in doc.get('risks',[]) if r['source']!='has']
+            self._save()
+            return self.snapshot()
         if 'account_column' in updates:
             from .ledger import column_targets
             col=updates['account_column']
@@ -409,7 +499,9 @@ class Engine:
                 if key in wanted and not f.get('superseded'):
                     if key not in existing or f['enabled']:existing[key]=f
             if not col['enabled']:
-                return self._toggle_review_findings(doc,{'finding_ids':[f['id'] for f in existing.values() if f['kind']=='bank_account'],'enabled':False})
+                matched=[f['id'] for f in existing.values() if f['kind']=='bank_account']
+                if not matched:raise RedactorError('column','该列没有可取消的账号标记。')
+                return self._toggle_review_findings(doc,{'finding_ids':matched,'enabled':False})
             new=[v for k,v in wanted.items() if k not in existing or existing[k]['kind']!='bank_account']
             ids={f['id'] for f in existing.values()}
             self._check_finding_overlaps([f for f in doc['findings'] if f['enabled'] and f['id'] not in ids]+targets)
@@ -433,23 +525,28 @@ class Engine:
         if updates.get('confirm'):
             if doc.get('needs_detection'): raise RedactorError('detect_first','请先完成自动识别。')
             if any(i.get('blocking') for i in doc.get('issues',[])): raise RedactorError('blocked','文件有未解决的处理问题，不能确认完成。')
-            for region in doc.get('visual_regions',[]):region['reviewed']=True
+            risks.require_resolved(doc)
             doc['confirmed']=True; self._save(); return self.snapshot()
+        if 'policy' in updates and 'profile' in updates['policy']:profiles.profile(updates['policy']['profile'])
         self._invalidate(doc)
         if 'policy' in updates:
+            if 'profile' in updates['policy']:
+                state['policy']['profile']=profiles.profile(updates['policy']['profile'])
             state['policy'].update({k:bool(v) for k,v in updates['policy'].items() if k in {'dates','amounts','regions'}})
             for other in state['documents']:
-                self._invalidate(other); other['needs_detection']=True
+                self._invalidate(other); other['needs_detection']=True;other['risks']=[];other.pop('enhancement',None)
         if 'visual_region' in updates:
             change=updates['visual_region'];region=next((r for r in doc.get('visual_regions',[]) if r['id']==change['id']),None)
             if region is None:raise RedactorError('region','该印章候选已失效，请重新检查。')
             region['enabled']=bool(change['enabled']);region['reviewed']=True
+            risks.sync(doc)
         if 'split' in updates:
             f=next(f for f in doc['findings'] if f['id']==updates['split'])
             previous=next(e for e in state['entities'] if e['id']==f['entity_id'])
             entity=entity_for(state,f['original'],f['kind'],force=True); f['entity_id']=entity['id']
             if previous.get('scalar_type'): entity['scalar_type']=previous['scalar_type']
         if 'link' in updates:
+            state.pop('last_alias_action',None)
             values={e['id']:e for e in state['entities']}; data=updates['link']
             if data['entity_id'] not in values or data['target_id'] not in values: raise RedactorError('entity','关联主体已失效。')
             a=values[data['entity_id']]; b=values[data['target_id']]
@@ -466,7 +563,9 @@ class Engine:
         if 'remove_region' in updates:
             index=int(updates['remove_region'])
             if not 0<=index<len(doc['regions']): raise RedactorError('region','所选遮蔽区域已失效。')
-            doc['regions'].pop(index)
+            removed=doc['regions'].pop(index)
+            for item in doc.get('risks',[]):
+                if item['id']==removed.get('risk_id'):item['decision']='pending'
         if 'edit_text' in updates:
             change=updates['edit_text']; seg=next(s for s in doc['segments'] if s['id']==change['segment_id'])
             loc=seg.get('location',{})
@@ -543,7 +642,7 @@ class Engine:
         regions=list(doc.get('regions',[]))
         if not restoring:
             selected=[r for r in doc.get('visual_regions',[]) if r.get('enabled')]
-            if any(not r.get('reviewed') for r in selected):raise RedactorError('seal_review','请先复核印章/骑缝章候选并确认。')
+            risks.require_resolved(doc)
             regions+=selected
         if doc['kind'] in {'docx','xlsx'}:
             from .office import export_office
@@ -561,12 +660,16 @@ class Engine:
         if analysis.get('validation_segments'):
             channels.append('\n'.join(s['text'] for s in analysis['validation_segments']))
         issues=[i for i in analysis.get('issues',[]) if i.get('blocking')]
+        from .visual_redaction import visual_issues
+        issues.extend(visual_issues(original,analysis))
         confirmed={f['original'] for f in original['findings'] if f['enabled'] and f['segment_id']!='filename'}
         from collections import Counter
-        active=[f for f in original['findings'] if f['enabled']]
+        active={}
+        for f in original['findings']:
+            if f['enabled']:active.setdefault(f.get('segment_id'),[]).append(f)
         exempt=Counter(f['original'] for f in original['findings']
                        if not f['enabled'] and not f.get('superseded') and f['segment_id']!='filename'
-                       and not any(self._finding_overlap(f,other) for other in active))
+                       and not any(self._finding_overlap(f,other) for other in active.get(f.get('segment_id'),())))
         from .export_checks import residual
         if residual(confirmed,channels,exempt):
             issues.append(issue('residual','导出复查发现已确认的原始敏感内容，已阻止外发。'))
@@ -606,6 +709,7 @@ class Engine:
             raise RedactorError('candidate','请先生成并通过校验的最新脱敏成果。')
         if digest(candidate['path'])!=candidate['sha256'] or digest(candidate['text_path'])!=candidate['text_sha256']:
             raise RedactorError('changed','候选文件已改变，请重新生成。')
+        risks.require_resolved(doc)
         destination=Path(destination_dir); destination.mkdir(parents=True,exist_ok=True)
         target=destination/Path(candidate['path']).name
         text_target=destination/Path(candidate['text_path']).name
@@ -675,5 +779,6 @@ class Engine:
         return result
 
     def close(self):
+        if hasattr(self,'has'):self.has.close()
         if self.vault: self.vault.close(); self.vault=None
         self.workspace.close()

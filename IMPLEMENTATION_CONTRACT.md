@@ -27,3 +27,10 @@ UI worker must call Engine methods in a spawned independent process, maintain un
 
 ## Shared safety
 `errors.py` defines RedactorError. `textops.py`: `apply_edits(text, edits)` returns simultaneously replaced text; edit records have start/end/replacement. Root supplies both. Display previews of actual generated files. Export must be blocked on failures, pending manual review, stale candidate or residuals. No production credentials or customer documents used by tests.
+
+## v0.2 additive IPC
+- create_project(name, password, profile="general") and update_review(id, {"policy":{"profile":...}}) select general, contract, litigation, finance, labor, or diligence. Changing profiles invalidates all affected previews.
+- update_review(id, {"account_column":{"sheet_index":0,"column":1,"enabled":true}}) uses a zero-based sheet and one-based column, including hidden rows.
+- Each document exposes risks with id, source, level, decision and location. update_review(id, {"risk_decision":{"ids":[...],"decision":"mask"|"keep"|"pending"}}) handles atomic decisions within one file. Pending high risks block confirmation, generation and export.
+- resources.has reports optional readiness independently. enhance(id) uses a local worker and sends progress events with done/total. Results are anchored, uncommitted suggestions. Interrupted runs block export until retry or update_review(id, {"discard_enhancement":true}).
+- Never reuse previous candidate files. Keep historical tokens for restoration, reanalyse affected originals on upgrade and explicitly review changed geometry.

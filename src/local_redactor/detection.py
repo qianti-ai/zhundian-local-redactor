@@ -252,7 +252,7 @@ class Detector:
                     current['confidence']=min(current['confidence'],float(probs[idx].max()))
                 else:
                     if current: found.append(current)
-                    current={'start':offset+a,'end':offset+b,'kind':kind,'confidence':float(probs[idx].max()),'original':text[offset+a:offset+b]}
+                    current={'start':offset+a,'end':offset+b,'kind':kind,'source':'ner','confidence':float(probs[idx].max()),'original':text[offset+a:offset+b]}
             if current: found.append(current)
         # Apply the same name/generic distinction to the model's predictions.
         cleaned=[]

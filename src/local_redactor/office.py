@@ -23,7 +23,8 @@ from openpyxl.styles.numbers import BUILTIN_FORMATS_REVERSE
 
 from .errors import RedactorError
 from .textops import apply_edits
-from .visual_redaction import prepare_ocr, visual_candidates, render_replacements
+from .visual_redaction import read_image, visual_candidates, visual_notices, render_replacements
+from .ocr_geometry import image_parts, ocr_location, replacement_items
 
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -181,7 +182,7 @@ def _load_image(data: bytes):
         raise RedactorError('image_format', 'Office 包含不支持的矢量或图片格式，请先在本地转换为 PNG/JPEG。') from exc
 
 
-def _media(package, work_dir, runtime, restoring=False):
+def _media(package, work_dir, runtime, restoring=False, validation=False):
     segments, images, issues = [], [], []
     media_dir = work_dir / 'media'
     media_dir.mkdir(parents=True, exist_ok=True)
@@ -195,15 +196,15 @@ def _media(package, work_dir, runtime, restoring=False):
             preview = media_dir / (hashlib.sha256(name.encode()).hexdigest()[:16] + '.png')
             image.save(preview)
             info = {'media': name, 'path': str(preview), 'width': image.width, 'height': image.height}
-            cleaned, candidates = prepare_ocr(image) if not restoring else (image, [])
+            records, candidates = read_image(image, runtime, returning=restoring, validation=validation)
             info['visual_regions'] = visual_candidates(candidates, media=name)
             images.append(info)
-            for idx, line in enumerate(runtime.ocr(cleaned)):
+            for idx, line in enumerate(records):
                 if not line.get('text'):
                     continue
                 segments.append({'id': f'{name}:ocr:{idx}', 'text': line['text'],
-                                 'location': {'media': name, 'bbox': line['bbox'], 'confidence': line.get('confidence', 0),
-                                              'image_width': image.width, 'image_height': image.height}})
+                                 'location': ocr_location(line, media=name,
+                                                          image_width=image.width, image_height=image.height)})
         except RedactorError as exc:
             issues.append(_issue(exc.code, exc.message))
     return segments, images, issues
@@ -218,7 +219,7 @@ def analyze_office(path: Path, work_dir: Path, runtime, password: str | None = N
     if not kind:
         raise RedactorError('office_kind', '文档内部结构不属于支持的 Word 或 Excel 格式。')
     issues = _unsupported(package, kind, restoring)
-    media_segments, media, media_issues = _media(package, work_dir, runtime, restoring or validation)
+    media_segments, media, media_issues = _media(package, work_dir, runtime, restoring, validation)
     issues.extend(media_issues)
     document = {'kind': kind, 'source_path': str(path), 'segments': [], 'pages': [], 'issues': issues,
                 'metadata': {'media': media, 'source_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'restoring': restoring}}
@@ -232,8 +233,11 @@ def analyze_office(path: Path, work_dir: Path, runtime, password: str | None = N
         document['segments'].extend(media_segments)
     document['pages'].extend(media)
     document['visual_regions'] = [region for page in media for region in page.get('visual_regions', [])]
-    if document['visual_regions']:
-        document['issues'].append(_issue('stamp_review', '已标出疑似印章/骑缝章。OCR 使用去红章副本，请复核候选；遮章会同时遮掉框内重叠正文。', False))
+    if validation:
+        document['validation_regions'] = document['visual_regions']
+        document['visual_regions'] = []
+    if not (validation or restoring):
+        document['issues'].extend(visual_notices(document['visual_regions'], media_segments))
     return document
 
 
@@ -497,10 +501,9 @@ def _draw_media(data, name, document, edit_map, regions, runtime, notes=None):
         if segment['location'].get('media') != name: continue
         chosen=edit_map.get(segment['id'],[])
         if not chosen: continue
-        box=segment['location']['bbox']
-        if len(box)!=4 or box[2]<=box[0] or box[3]<=box[1]:
-            raise RedactorError('image_bbox','图片文字定位无效，请重新识别。')
-        items.append({'id':segment['id'],'bbox':box,'text':apply_edits(segment['text'],chosen)})
+        for part, edits in image_parts(segment, chosen):
+            if edits:
+                items.extend(replacement_items(part, edits))
     boxes=[region['bbox'] for region in regions if region.get('media')==name]
     if items or boxes:
         media_names=[m['media'] for m in document.get('metadata',{}).get('media',[])]
