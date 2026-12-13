@@ -119,3 +119,28 @@ def test_interrupted_enhancement_and_unavailable_resource(e,monkeypatch):
     assert d['enhancement']['status']=='incomplete'
     e.update_review(d['id'],{'discard_enhancement':True})
     assert generate(e,d)['valid']
+
+
+@pytest.mark.parametrize("separator", ["\r\n", "\n", "\r"])
+@pytest.mark.parametrize("paste", [True, False])
+def test_text_preserves_paragraphs_through_export_and_restore(e, tmp_path, separator, paste):
+    source=separator.join(["借据", "", "联系电话 13812345678", "落款", ""])
+    if paste:
+        doc=analyzed(e,source)
+    else:
+        path=tmp_path/"source.txt"
+        path.write_bytes(source.encode())
+        doc_id=e.import_file(path)["documents"][-1]["id"]
+        e.detect(doc_id)
+        doc=e._document(doc_id)
+    assert doc["segments"][0]["text"]==source
+    assert Path(doc["source_path"]).read_bytes()==source.encode()
+    assert generate(e,doc)["valid"]
+    out=Path(e.export(doc["id"],tmp_path/"exported")["exported_path"])
+    raw=out.read_bytes().decode()
+    token=next(x["token"] for x in e._state()["entities"] if x["original"]=="13812345678")
+    assert raw==source.replace("13812345678",token)
+    assert out.with_suffix(".ai.txt").read_bytes()==raw.encode()
+    restored=e.restore(out)["restored"]
+    assert restored["valid"] and restored["text"]==source
+    assert Path(restored["path"]).read_bytes()==source.encode()

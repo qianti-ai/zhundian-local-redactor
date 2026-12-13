@@ -153,7 +153,8 @@ class Engine:
             except UnicodeDecodeError:
                 try: text=raw.decode('gb18030')
                 except UnicodeDecodeError: raise RedactorError('encoding','文本编码无法识别，请另存为 UTF-8。') from None
-            normalized=folder/'source.txt'; normalized.write_text(text,encoding='utf-8')
+            # Offsets refer to the decoded input. Never translate LF a second time on Windows.
+            normalized=folder/'source.txt'; normalized.write_text(text,encoding='utf-8',newline='')
             return {'kind':'text','source_path':str(normalized),'segments':[{'id':'text:0','text':text,'location':{}}], 'pages':[],'issues':[],'metadata':{}}
         raise RedactorError('format','该文件格式暂不支持。请导入 Word、Excel、PDF、图片或文本。')
 
@@ -212,7 +213,7 @@ class Engine:
         self._state()
         if not str(text).strip(): raise RedactorError('empty','请先粘贴需要脱敏的提问。')
         folder=self.workspace.path/('paste-'+uuid.uuid4().hex); folder.mkdir()
-        path=folder/'提问文本.txt'; path.write_text(str(text),encoding='utf-8')
+        path=folder/'提问文本.txt'; path.write_text(str(text),encoding='utf-8',newline='')
         return self.import_file(path)
 
     def recalculate(self,document_id):
@@ -651,7 +652,7 @@ class Engine:
             from .raster import export_raster
             return export_raster(doc,edits,regions,output,folder,self.runtime)
         content='\n'.join(apply_edits(s['text'],[e for e in edits if e['segment_id']==s['id']]) for s in doc['segments'] if s['id']!='filename')
-        output.write_text(content,encoding='utf-8'); return {'path':str(output),'warnings':[]}
+        output.write_text(content,encoding='utf-8',newline=''); return {'path':str(output),'warnings':[]}
 
     def _validate(self,original,exported,analysis):
         from .office import office_text

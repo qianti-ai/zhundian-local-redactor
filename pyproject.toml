@@ -14,9 +14,9 @@ dependencies = [
   "msoffcrypto-tool>=5.4,<6", "pypdf>=5,<7"
 ]
 [project.urls]
-Repository = "https://github.com/yanzcc/zhundian-local-redactor"
-Issues = "https://github.com/yanzcc/zhundian-local-redactor/issues"
-Documentation = "https://github.com/yanzcc/zhundian-local-redactor#readme"
+Repository = "https://github.com/qianti-ai/zhundian-local-redactor"
+Issues = "https://github.com/qianti-ai/zhundian-local-redactor/issues"
+Documentation = "https://github.com/qianti-ai/zhundian-local-redactor#readme"
 [dependency-groups]
 dev = [
     "pytest>=8,<10",

@@ -8,9 +8,9 @@
 
 由 **杭州千替智能科技有限公司** 发起。此仓库是独立的开源项目，不包含准典企业版的账号、云端服务或业务材料。
 
-> 当前版本 **`v0.2.0-beta.1`，早期试用**。Windows 提供离线运行包；Mac 提供 Apple 芯片构建包，需要在 Mac 上生成程序，原生安装和完整使用验证尚待完成。自动识别结果仍需人工复核。
+> 当前版本 **`v0.2.0-beta.2`，早期试用**。Windows 提供离线运行包；Mac 提供 Apple 芯片构建包，需要在 Mac 上生成程序，原生安装和完整使用验证尚待完成。自动识别结果仍需人工复核。
 
-[下载试用版](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.1) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
+[下载试用版](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.2) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
 
 > **旧版台账请重新检查。** 在早期版本中，多列台账的短账号可能漏进工作簿和配套 AI 文本。升级后请重新识别并核对原文件，重新导出。本地更新不能撤回曾经发送的文件。
 
@@ -53,7 +53,7 @@ flowchart LR
 
 ### Windows：下载后直接用
 
-1. 打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.1)，在 **Assets** 中下载 **`ZhundianRedactor-0.2.0-beta.1-windows-x64.zip`**。
+1. 打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.2)，在 **Assets** 中下载 **`ZhundianRedactor-0.2.0-beta.2-windows-x64.zip`**。
 2. 右键压缩包，选择“全部解压”，放到普通本地文件夹。不要在压缩包预览窗口里运行，也不要只取出 EXE。
 3. 在解压后的目录中找到 **`ZhundianRedactor.exe`**，双击打开。请保留旁边的全部文件和文件夹。
 4. 先使用仓库中的[虚构样本](tests/fixtures/documents)走完一次“导入—复核—导出—还原”，再处理工作材料。
