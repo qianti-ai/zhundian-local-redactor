@@ -78,7 +78,7 @@ _ORG_LEADING_CONTEXT = re.compile(
 _ORG_ACTION = re.compile(r'(?:委托|授权|聘请|通知|告知|指定|选择|转交给|支付给|交付给|提供给|发送给|送达至)(?:向|给)?')
 _CLAUSE_SUBJECT = re.compile(r'本单位|本公司|我司|贵司|你司|我方|贵方|双方|甲方|乙方|我们|个人信息|相关资料|上述材料|本合同|本协议')
 _NAMED_ORG_CONTEXT = re.compile(r'(?:公司名称|单位名称|企业名称|名称|甲方|乙方|丙方|丁方|原告|被告|申请人|被申请人|以下简称|简称|下称)[：:\s“\"「『]*$')
-_ALIAS_DECLARATION = re.compile(r'(?:以下简称|简称|下称)[为作：:\s]*[“\"「『]?([\u4e00-\u9fffA-Za-z0-9]{2,20}?公司)(?=[”\"」』）)、，,。；;\s]|$)')
+_ALIAS_DECLARATION = re.compile(r'(?:以下简称|简称|下称)[为作：:\s]*[“\"「『]?([\u4e00-\u9fffA-Za-z0-9]{1,20}?公司)(?=[”\"」』）)、，,。；;\s]|$)')
 
 
 def is_valid_organization(text):

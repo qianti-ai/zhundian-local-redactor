@@ -7,3 +7,6 @@
 *.jpeg binary
 *.docx binary
 *.xlsx binary
+tests/fixtures/documents/*.txt text eol=lf
+tests/fixtures/documents/*.md text eol=lf
+tests/fixtures/documents/*.json text eol=lf

@@ -38,4 +38,4 @@ def test_actual_cmd_starts_source_gui_and_worker(tmp_path):
     assert report.is_file(),'CMD returned without starting the GUI diagnostic'
     data=json.loads(report.read_text(encoding='utf-8'))
     assert data['passed'],data
-    assert data['window_title']=='准典 · 本地脱敏'
+    assert data['window_title']=='准典 · 本地脱敏 · 开源版（试用）'
