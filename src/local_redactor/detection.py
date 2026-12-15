@@ -8,6 +8,8 @@ from .errors import RedactorError
 
 PATTERNS = [
  ('email', r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'),
+ # Keep complete web hosts together instead of treating their suffix as an organisation.
+ ('custom', r'(?i)(?<![A-Z0-9_@.-])(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.){1,12}(?:cn|com|org|net|gov|edu|info|biz|int|io|ai|tech|hk|tw|uk|de|jp|us)(?![A-Z0-9_-]|\.[A-Z0-9])'),
  ('id_card', r'(?<!\d)\d{17}[\dXx](?!\d)'),
  ('phone', r'(?<!\d)(?:\+?86[- ]?)?1[3-9]\d[- ]?\d{4}[- ]?\d{4}(?!\d)'),
  ('phone', r'(?<!\d)0\d{2,3}[- ]\d{7,8}(?!\d)'),
@@ -76,6 +78,8 @@ _ORG_LEADING_CONTEXT = re.compile(
     r'应当|应该|必须|需要|依法|定期|按照|以及|或者|并且|'
     r'委托|授权|聘请|通知|告知|要求|指定|选择|转交给|支付给|交付给|提供给|发送给|送达至)')
 _ORG_ACTION = re.compile(r'(?:委托|授权|聘请|通知|告知|指定|选择|转交给|支付给|交付给|提供给|发送给|送达至)(?:向|给)?')
+_ORG_EVENT_TIME = re.compile(r'已(?:经)?|曾经|尚未|即将')
+_ORG_DEADLINE = re.compile(r'(?<!\d)(?:\d{4}[年./-])?\d{1,2}[月./-]\d{1,2}日?[之以]?[前后]$')
 _CLAUSE_SUBJECT = re.compile(r'本单位|本公司|我司|贵司|你司|我方|贵方|双方|甲方|乙方|我们|个人信息|相关资料|上述材料|本合同|本协议')
 _NAMED_ORG_CONTEXT = re.compile(r'(?:公司名称|单位名称|企业名称|名称|甲方|乙方|丙方|丁方|原告|被告|申请人|被申请人|以下简称|简称|下称)[：:\s“\"「『]*$')
 _ALIAS_DECLARATION = re.compile(r'(?:以下简称|简称|下称)[为作：:\s]*[“\"「『]?([\u4e00-\u9fffA-Za-z0-9]{1,20}?公司)(?=[”\"」』）)、，,。；;\s]|$)')
@@ -144,6 +148,13 @@ def organization_start(text, start, end):
     for action in _ORG_ACTION.finditer(text[start:end]):
         if _CLAUSE_SUBJECT.search(text[start:start+action.start()]):
             original_start = start + action.end()
+        elif not _NAMED_ORG_CONTEXT.search(text[max(0,start-30):start]):
+            # Punctuation can leave just the day inside the matched name.
+            # Require the full date in context, or a standalone tense marker.
+            verb = start + action.start()
+            if (_ORG_EVENT_TIME.fullmatch(text[start:verb])
+                    or _ORG_DEADLINE.search(text[max(0,start-16):verb])):
+                original_start = verb
     start = original_start
     had_context = False
     while start < end:

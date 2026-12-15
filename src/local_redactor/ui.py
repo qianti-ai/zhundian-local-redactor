@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene, QTableView, QFrame, QAbstractItemView, QStackedWidget, QMenu, QSizePolicy,
 )
 
+from .audit_panel import AuditPanel
 from .worker import ProcessBridge
 from .branding import BLUE, GOLD, logo_pixmap, app_icon
 from .review_widgets import PageCanvas, ReviewTextEdit
@@ -295,24 +296,32 @@ class PagePane(QWidget):
         self.title.setObjectName('section')
         bar.addWidget(self.title)
         bar.addStretch()
+        layout.addLayout(bar)
+        self.zoom_tools = QWidget()
+        bar.addWidget(self.zoom_tools)
+        bar = QHBoxLayout(self.zoom_tools)
+        bar.setContentsMargins(0,0,0,0)
         bar.addWidget(button('−', lambda: self.zoom_requested.emit(.8)))
         bar.addWidget(button('+', lambda: self.zoom_requested.emit(1.25)))
         bar.addWidget(button('宽度', lambda: self.fit_requested.emit('width')))
         bar.addWidget(button('整页', lambda: self.fit_requested.emit('page')))
-        layout.addLayout(bar)
         self.canvas = PageCanvas()
         layout.addWidget(self.canvas, 1)
         pager = QHBoxLayout()
         pager.addStretch()
-        pager.addWidget(button('上一页', lambda: self.go(self.index - 1)))
+        self.prev_page = button('上一页', lambda: self.go(self.index - 1))
+        pager.addWidget(self.prev_page)
         self.counter = QLabel('0 / 0')
         pager.addWidget(self.counter)
-        pager.addWidget(button('下一页', lambda: self.go(self.index + 1)))
+        self.next_page = button('下一页', lambda: self.go(self.index + 1))
+        pager.addWidget(self.next_page)
         pager.addStretch()
         layout.addLayout(pager)
 
     def set_pages(self, pages):
         self.pages = pages or []
+        self.prev_page.setVisible(len(self.pages)>1)
+        self.next_page.setVisible(len(self.pages)>1)
         self.go(min(self.index, max(0, len(self.pages) - 1)), emit=False)
 
     def go(self, index, emit=True):
@@ -529,7 +538,7 @@ class MainWindow(QMainWindow):
         self.detect_all_btn = button('批量识别', self.detect_all)
         actions.addWidget(self.import_btn);actions.addWidget(self.paste_btn);actions.addWidget(self.detect_all_btn)
         actions.addStretch()
-        self.review_enter_btn=button('进入脱敏复核 →',lambda:self.navigate('review'),name='gold')
+        self.review_enter_btn=button('开始复核',self.begin_review,primary=True)
         actions.addWidget(self.review_enter_btn);layout.addLayout(actions)
         self.files = QListWidget()
         self.files.setObjectName('materialFiles')
@@ -546,7 +555,7 @@ class MainWindow(QMainWindow):
         self.empty_note.setObjectName('subtle');self.empty_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.addSpacing(14);empty_layout.addWidget(self.empty_note);empty_layout.addStretch()
         self.files.viewport().installEventFilter(self)
-        note = QLabel('原件与还原字典保存在本机。双击材料进入复核；只将导出的脱敏成果上传准典。')
+        note = QLabel('原件和还原字典保存在本机。对外只发送核对过的脱敏稿。')
         note.setObjectName('subtle')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -574,13 +583,16 @@ class MainWindow(QMainWindow):
         self.issue_label.setMinimumWidth(40)
         self.issue_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.issue_label.setObjectName('notice')
-        self.issue_label.setMaximumHeight(30)
+        self.issue_label.setMaximumHeight(34)
         self.issue_label.setCursor(Qt.CursorShape.PointingHandCursor)
         viewbar.addWidget(self.issue_label,3)
+        self.audit_toggle = button('复查', self.open_audit, name='gold')
+        self.audit_toggle.setToolTip('定位同词漏选、图片残留及导出问题')
+        viewbar.addWidget(self.audit_toggle)
         viewbar.addWidget(self.risk_toggle)
         viewbar.addWidget(self.findings_toggle)
         self.sync_pages = QCheckBox('同步');self.sync_pages.setChecked(True)
-        self.sync_pages.setToolTip('左右页面同步翻页与缩放')
+        self.sync_pages.setToolTip('左右同步翻页、滚动和缩放。排版不同时可取消勾选，单独对照。')
         viewbar.addWidget(self.sync_pages);viewbar.addWidget(self.fullscreen_btn)
         layout.addLayout(viewbar)
         self.tabs = QTabWidget()
@@ -593,6 +605,8 @@ class MainWindow(QMainWindow):
         self.original_page.page_changed.connect(lambda index:self.page_changed(self.original_page,self.result_page,index))
         self.result_page.page_changed.connect(lambda index:self.page_changed(self.result_page,self.original_page,index))
         for pane, other in ((self.original_page,self.result_page),(self.result_page,self.original_page)):
+            pane.canvas.verticalScrollBar().valueChanged.connect(
+                lambda value,p=pane,o=other:self.scroll_pages(p,o,value))
             pane.zoom_requested.connect(lambda factor,p=pane,o=other:self.zoom_pages(p,o,factor))
             pane.fit_requested.connect(lambda mode,p=pane,o=other:self.fit_pages(p,o,mode))
         pages_layout.addWidget(self.original_page)
@@ -608,8 +622,11 @@ class MainWindow(QMainWindow):
         self.search_input = QLineEdit();self.search_input.setPlaceholderText(f'搜索全文，Enter 查找下一处（{find_key}）')
         self.search_input.returnPressed.connect(self.find_text)
         searchbar.addWidget(self.search_input,1)
-        searchbar.addWidget(button('上一处',lambda:self.find_text(backward=True)))
-        searchbar.addWidget(button('下一处',self.find_text))
+        for name,callback in [('上一处',lambda:self.find_text(backward=True)), ('下一处',self.find_text)]:
+            jump=button(name,callback)
+            jump.hide()
+            self.search_input.textChanged.connect(lambda text,b=jump:b.setVisible(bool(text)))
+            searchbar.addWidget(jump)
         self.search_count = QLabel();searchbar.addWidget(self.search_count)
         text_layout.addLayout(searchbar)
         markbar = QHBoxLayout()
@@ -625,6 +642,9 @@ class MainWindow(QMainWindow):
         self.original_text.setReadOnly(True)
         self.original_text.setPlaceholderText('全文连续显示；选中需要隐藏的文字后直接标记。')
         self.original_text.setStyleSheet('QTextEdit {font-size:16px; padding:14px;}')
+        for control in (self.manual_kind,self.mark_selection_btn,self.mark_all_btn):
+            control.hide()
+            self.original_text.copyAvailable.connect(control.setVisible)
         self.original_text.cursorPositionChanged.connect(self.text_cursor_changed)
         for source in (self.original_text,self.original_page.canvas):
             source.finding_hovered.connect(self.hover_review_finding)
@@ -680,7 +700,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(sheet_tab, '表格对照')
         self.review_toolbar=QWidget()
         toolbar = QHBoxLayout(self.review_toolbar);toolbar.setContentsMargins(0,0,0,0)
-        self.detect_btn = button('识别当前', self.detect_current)
+        self.detect_btn = button('开始识别', self.detect_current,primary=True)
         self.enhance_btn = button('增强识别', self.enhance_current)
         self.word_select_btn = button('拖选文字')
         self.word_select_btn.setCheckable(True)
@@ -691,15 +711,23 @@ class MainWindow(QMainWindow):
         self.frame_btn.toggled.connect(self.toggle_frame)
         self.frame_btn.setToolTip('直接遮蔽图像区域。要保留文字的还原能力，请使用“拖选文字”。')
         tools_btn=button('工具');tools_menu=QMenu(tools_btn)
+        self.tools_btn = tools_btn
+        self.redetect = tools_menu.addAction('重新识别本文件', self.detect_current)
         for attr,label,callback in [('selection_help_btn','选词说明',self.selection_help),('undo_frame_btn','撤销上次框选',self.undo_region),('edit_text_btn','纠正 OCR 文字',self.correct_text),('recalculate_btn','本地重算表格',self.recalculate),('copy_btn','复制脱敏文本',self.copy_candidate),('discard_enhancement','放弃未完成的增强识别',self.return_to_standard)]:
             action=QAction(label,self);action.triggered.connect(callback);setattr(self,attr,action);tools_menu.addAction(action)
         tools_btn.setMenu(tools_menu)
-        for b in (self.detect_btn,self.enhance_btn,self.word_select_btn,self.frame_btn,tools_btn):toolbar.addWidget(b)
+        for b in (self.word_select_btn,self.frame_btn,self.enhance_btn,tools_btn):toolbar.addWidget(b)
         toolbar.addStretch()
-        self.confirm_btn = button('确认已复核', lambda: self.review({'confirm': True}))
+        self.resolve_btn = button('查看待处理项', self.resolve_next, primary=True)
+        self.confirm_btn = button('确认复核并生成预览', self.confirm_preview,primary=True)
         self.generate_btn = button('生成并检查成果', self.generate, primary=True)
         self.export_btn = button('导出脱敏成果', self.export_candidate, primary=True)
-        for b in (self.confirm_btn,self.generate_btn,self.export_btn):toolbar.addWidget(b)
+        for b in (self.detect_btn,self.resolve_btn,self.confirm_btn,self.generate_btn,self.export_btn):
+            toolbar.addWidget(b)
+        self.tabs.currentChanged.connect(self.sync_view_controls)
+        self.sync_pages.toggled.connect(self.sync_view_controls)
+        self.sync_pages.toggled.connect(self.align_pages)
+        self.tabs.tabBar().setAutoHide(True)
         layout.addWidget(self.review_toolbar)
 
     def _build_restore(self):
@@ -770,8 +798,13 @@ class MainWindow(QMainWindow):
         self.policy_date = QCheckBox('同时隐藏日期')
         self.policy_amount = QCheckBox('同时隐藏金额')
         self.policy_region = QCheckBox('同时隐藏行政区划')
-        for box in (self.policy_date, self.policy_amount, self.policy_region):
-            finding_layout.addWidget(box);box.toggled.connect(self.change_policy)
+        flags = QHBoxLayout()
+        flags.addWidget(QLabel('另隐藏'))
+        for box, title in zip((self.policy_date,self.policy_amount,self.policy_region),('日期','金额','行政区划')):
+            box.setText(title)
+            flags.addWidget(box)
+            box.toggled.connect(self.change_policy)
+        finding_layout.addLayout(flags)
         self.finding_count=QLabel('识别后显示待复核内容');self.finding_count.setObjectName('subtle')
         finding_layout.addWidget(self.finding_count)
         self.findings=QTableWidget(0,3);self.findings.setHorizontalHeaderLabels(['替换','原词','类型'])
@@ -802,6 +835,10 @@ class MainWindow(QMainWindow):
         self.inspector_tabs.addTab(self.risks, '风险')
         self.risks.locate.connect(self.locate_risk)
         self.risks.decide.connect(self.review)
+        self.audit = AuditPanel()
+        self.inspector_tabs.addTab(self.audit, '复查')
+        self.audit.locate.connect(self.locate_check)
+        self.audit.submit.connect(self.review)
         self.token_label=QLabel('选中条目可查看唯一占位符和原文位置。');self.token_label.setWordWrap(True)
         self.token_label.setTextFormat(Qt.TextFormat.PlainText)
         self.token_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse);self.token_label.setObjectName('subtle')
@@ -809,7 +846,11 @@ class MainWindow(QMainWindow):
         self.manual_btn=button('＋ 添加脱敏项',self.add_finding)
         self.split_btn=button('同名分开处理',self.split_finding)
         self.link_btn=button('关联全称 / 简称',self.link_entity)
-        for control in (self.manual_btn,self.split_btn,self.link_btn):layout.addWidget(control)
+        layout.addWidget(self.manual_btn)
+        names = QHBoxLayout()
+        names.addWidget(self.split_btn)
+        names.addWidget(self.link_btn)
+        layout.addLayout(names)
         self.inspector_tabs.currentChanged.connect(self.inspector_changed)
 
     def eventFilter(self,watched,event):
@@ -855,7 +896,7 @@ class MainWindow(QMainWindow):
         self.navigate('materials')
 
     def toggle_findings(self):
-        if self.inspector_tabs.currentWidget() == self.risks:
+        if self.inspector_tabs.currentWidget() in (self.risks,self.audit):
             self.inspector_tabs.setCurrentIndex(0)
             self.right_panel.show()
         else:
@@ -863,14 +904,103 @@ class MainWindow(QMainWindow):
         self.focus_mode=self.right_panel.isHidden()
 
     def inspector_changed(self, *_):
-        risk_view = self.inspector_tabs.currentWidget() == self.risks
-        self.inspector_title.setText('风险复核' if risk_view else '敏感项与替换字典')
-        for widget in (self.entity_detail, self.toggle_here_btn, self.scope_btn,
-                       self.resegment_btn, self.reselect_btn, self.token_label,
-                       self.manual_btn, self.split_btn, self.link_btn):
-            widget.setVisible(not risk_view)
+        risk_view = self.inspector_tabs.currentWidget() in (self.risks, self.audit)
+        self.inspector_title.setText('同词与导出复查' if self.inspector_tabs.currentWidget() == self.audit
+                                     else '风险复核' if risk_view else '敏感项与替换字典')
+        self.sync_entity_controls()
         if not risk_view:
             self.highlight_regions()
+
+    def sync_entity_controls(self):
+        index = self.inspector_tabs.currentIndex()
+        selected = self.finding_by_id(self.selected_finding_id) or {}
+        active = index in (0,1) and bool(selected)
+        editable = active and not selected.get('superseded')
+        self.entity_detail.setVisible(index in (0,1))
+        self.toggle_here_btn.setVisible(editable)
+        self.scope_btn.setVisible(editable)
+        self.resegment_btn.setVisible(editable and selected.get('enabled',True))
+        self.reselect_btn.setVisible(active and (not editable or not selected.get('enabled',True)))
+        self.token_label.setVisible(active)
+        self.manual_btn.setVisible(index == 0 and not active and self.tabs.currentIndex() != 1)
+        self.split_btn.setVisible(editable and index == 1)
+        self.link_btn.setVisible(editable and index == 1)
+
+    def sync_view_controls(self, *_):
+        if not hasattr(self, 'inspector_tabs'):
+            return
+        showing_page = self.tabs.currentIndex() == 0 and bool(self.original_page.pages)
+        self.result_page.setVisible(bool(self.result_page.pages))
+        self.sync_pages.setVisible(showing_page and bool(self.result_page.pages))
+        shared = self.sync_pages.isChecked()
+        self.result_page.zoom_tools.setVisible(not shared)
+        separate = len(self.result_page.pages)>1 and (not shared or len(self.result_page.pages)!=len(self.original_page.pages))
+        for btn in (self.result_page.prev_page,self.result_page.next_page):
+            btn.setVisible(separate)
+        self.word_select_btn.setVisible(showing_page)
+        page = self.original_page.pages[self.original_page.index] if showing_page else {}
+        self.frame_btn.setVisible(showing_page and
+            (bool(page.get('media')) or (self.selected_doc() or {}).get('kind') in ('pdf','image')))
+        if not showing_page:
+            self.word_select_btn.setChecked(False)
+            self.frame_btn.setChecked(False)
+        self.sync_entity_controls()
+
+    def begin_review(self):
+        if self.navigate('review') and (self.selected_doc() or {}).get('needs_detection') and self.detect_btn.isEnabled():
+            self.detect_current()
+
+    def confirm_preview(self):
+        if self.current_id and self.confirm_btn.isEnabled():
+            self.submit('update_review', [self.current_id, {'confirm':True}],
+                        label='正在保存复核结果…', context={'preview':True})
+
+    def resolve_next(self):
+        doc = self.selected_doc() or {}
+        if risk_counts(doc)[2]:
+            self.risks.only_open.setChecked(True)
+            if self.risks.items.count():
+                self.locate_risk(*self.risks.items.item(0).data(Qt.ItemDataRole.UserRole))
+        elif any(not r.get('reviewed') for r in doc.get('visual_regions', [])):
+            self.right_panel.show()
+            self.focus_mode = False
+            self.inspector_tabs.setCurrentIndex(2)
+        else:
+            self.open_audit()
+
+    def open_audit(self):
+        self.right_panel.show()
+        self.focus_mode = False
+        self.inspector_tabs.setCurrentWidget(self.audit)
+        if self.audit.list.count():
+            self.audit.search.clear()
+            self.audit.list.setCurrentRow(0)
+
+    def locate_check(self, row):
+        if self.rendering:
+            return
+        doc = self.selected_doc() or {}
+        idx = row.get('page')
+        if row.get('media'):
+            idx = next((i for i,p in enumerate(doc.get('pages', []))
+                        if p.get('media') == row['media']), None)
+        if isinstance(idx,int) and 0 <= idx < len(self.original_page.pages) and row.get('bbox'):
+            self.original_page.go(idx)
+            self.tabs.setCurrentIndex(0)
+            self.original_page.canvas.highlight([row['bbox']], reveal=True)
+            self.result_page.canvas.highlight([row['bbox']] if self.sync_pages.isChecked()
+                                              and not row.get('media') else [])
+        elif row.get('segment_id'):
+            self.locate_selected_finding(row)
+            if self.tabs.currentIndex() == 0:
+                boxes = self.finding_locations(doc,row)
+                self.original_page.canvas.highlight([v['bbox'] for v in boxes
+                    if v['page'] == self.original_page.index], reveal=True)
+        elif row.get('cell'):
+            self.tabs.setCurrentIndex(2)
+            self.sheet_picker.setCurrentText(row.get('sheet',''))
+        else:
+            self.status_label.setText(row['reason'])
 
     def open_risks(self):
         if self.inspector_tabs.currentWidget() == self.risks and not self.right_panel.isHidden():
@@ -957,6 +1087,28 @@ class MainWindow(QMainWindow):
             self.highlight_regions()
             self.render_review_marks()
         self.sync_enabled()
+
+    def scroll_pages(self, pane, other, value):
+        if (self.rendering or getattr(self,'_scrolling',False) or not self.sync_pages.isChecked()
+                or not pane.pages or not other.pages or pane.index!=other.index):
+            return
+        # Scanned pages can grow a legend at the bottom. Match the same source
+        # height, not a fraction of both scroll ranges (which would drift).
+        scale = pane.canvas.transform().m22()
+        if not scale:
+            return
+        self._scrolling = True
+        try:
+            target = round(value * other.canvas.transform().m22() / scale)
+            other.canvas.verticalScrollBar().setValue(target)
+        finally:
+            self._scrolling = False
+
+    def align_pages(self, enabled=True):
+        if enabled and self.sync_pages.isChecked() and self.result_page.pages:
+            left, right = self.original_page,self.result_page
+            right.go(left.index,emit=False)
+            self.scroll_pages(left,right,left.canvas.verticalScrollBar().value())
 
     def zoom_pages(self,pane,other,factor):
         pane.canvas.zoom(factor)
@@ -1311,11 +1463,27 @@ class MainWindow(QMainWindow):
         if method in ('open_project','create_project','import_file','import_text','close'):
             self.navigate('materials')
         self.status_label.setText('已完成 · 所有文件处理均在本机')
+        if method == 'detect' and self.current_page == 'review' and command.get('args',[None])[0] == self.current_id:
+            if risk_counts(self.selected_doc() or {})[2]:
+                self.resolve_next()
+        if method == 'generate' and command.get('args', [None])[0] == self.current_id:
+            candidate = (self.selected_doc() or {}).get('candidate') or {}
+            if not candidate.get('valid') and candidate.get('issues'):
+                self.open_audit()
+                self.status_label.setText('暂时不能导出。请先核对右侧列出的位置，补标后再生成预览。')
+            elif candidate.get('valid'):
+                self.set_focus(True)
+                if self.sync_pages.isChecked():
+                    self.original_page.canvas.verticalScrollBar().setValue(0)
+                    QTimer.singleShot(0,self.align_pages)
+                self.status_label.setText('请对照原件查看预览，确认无遗漏后点击“导出脱敏成果”。')
         if method == 'enhance':
             target = next((d for d in self.state['documents'] if d['id'] == command['args'][0]), {})
             status = target.get('enhancement') or {}
             if status.get('status') == 'complete':
                 self.status_label.setText('增强识别已完成。新增建议需在风险复核中确认。')
+                if status.get('boundaries'):
+                    self.status_label.setText(f"增强识别发现 {status['boundaries']} 处机构边界建议，请在风险清单对照当前范围和建议范围。")
                 if target.get('id') == self.current_id and target.get('risks'):
                     self.inspector_tabs.setCurrentWidget(self.risks)
                     self.right_panel.show()
@@ -1326,6 +1494,17 @@ class MainWindow(QMainWindow):
             self.status_label.setText('别名关系会写入配套 AI 文本，请与文件一并提供给准典。')
         if method=='update_review':
             args=command.get('args',[]);updates=args[1] if len(args)>1 and isinstance(args[1],dict) else {}
+            if command.get('context',{}).get('preview') and updates.get('confirm') and args[0] == self.current_id:
+                if (self.selected_doc() or {}).get('confirmed'):
+                    self.generate()
+            if 'repair' in updates and args[0] == self.current_id:
+                if self.audit.list.count():
+                    self.open_audit()
+                elif risk_counts(self.selected_doc() or {})[2]:
+                    self.resolve_next()
+                else:
+                    self.set_focus(True)
+                self.status_label.setText('已补标。核对原文后，请点击“确认复核并生成预览”。')
             if updates.get('risk_decision'):
                 self.status_label.setText('决定已保存。继续复核，或取消“仅看未处理项”查看和撤销决定。')
             if updates.get('replace_finding'):
@@ -1414,6 +1593,17 @@ class MainWindow(QMainWindow):
         doc = self.selected_doc() or {}
         self.entity_index = {entity['id']: entity for entity in self.state.get('entities', [])}
         self.risks.bind(self.state.get('documents', []), self.current_id)
+        self.audit.bind(doc)
+        n_checks = len(doc.get('review_checks', []))
+        self.inspector_tabs.setTabVisible(2,bool(doc.get('pages') or doc.get('visual_regions')))
+        self.inspector_tabs.setTabVisible(self.inspector_tabs.indexOf(self.audit),bool(n_checks))
+        self.inspector_tabs.setTabVisible(self.inspector_tabs.indexOf(self.risks),bool(self.risks.records))
+        self.tabs.setTabVisible(0, bool(doc.get('pages')))
+        self.tabs.setTabVisible(2, doc.get('kind')=='xlsx')
+        self.tabs.tabBar().setVisible(bool(doc.get('pages')) or doc.get('kind')=='xlsx')
+        if not self.inspector_tabs.isTabVisible(self.inspector_tabs.currentIndex()):
+            self.inspector_tabs.setCurrentIndex(0)
+        self.audit_toggle.setText(f'复查 {n_checks}')
         total, left, high = risk_counts(doc)
         self.risk_toggle.setText(f'高风险 {high}' if high else f'待复核 {left}' if left else '风险复核')
         self.risk_toggle.setToolTip(f'风险复核 · 本文件已处理 {total-left}/{total} 项\nF8 下一处风险，Shift+F8 上一处风险')
@@ -1446,6 +1636,9 @@ class MainWindow(QMainWindow):
             warnings = f'请先处理 {high} 处高风险。\n' + warnings
         warnings += ('\n' + issue_text(candidate.get('issues', []))) if candidate.get('issues') else ''
         warnings += ('\n' + issue_text(candidate.get('warnings', []))) if candidate.get('warnings') else ''
+        if n_checks and not high:
+            next_step = '点击“查看导出问题”' if candidate.get('issues') else '点击“复查”'
+            warnings = f'有 {n_checks} 处需要核对，{next_step}查看原文。\n' + warnings
         if candidate.get('valid') and doc.get('confirmed') and not high:
             warnings = '成果已通过残留检查，请在导出前核对。\n' + warnings
         default_note = ('请先识别并复核文件。' if doc.get('needs_detection') else
@@ -1509,7 +1702,7 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole,region['id'])
             item.setCheckState(Qt.CheckState.Checked if region.get('enabled',True) else Qt.CheckState.Unchecked)
             self.visual_regions.addItem(item)
-        self.findings_toggle.setText(f'敏感项 {n} / 图像 {len(doc.get("visual_regions",[]))}')
+        self.findings_toggle.setText(f'敏感项 {n}' + (f" / 图像 {len(doc['visual_regions'])}" if doc.get('visual_regions') else ''))
         policy = doc.get('policy', self.state.get('policy', {}))
         self.profile.setCurrentIndex(max(0, self.profile.findData(policy.get('profile', 'general'))))
         self.profile.setToolTip('切换整个事项的脱敏模板。' + PROFILES[self.profile.currentData()][1])
@@ -1551,7 +1744,20 @@ class MainWindow(QMainWindow):
         doc = self.selected_doc()
         self.nav_review.setEnabled(project and bool(doc))
         self.nav_restore.setEnabled(project)
-        self.review_enter_btn.setEnabled(project and bool(doc))
+        self.review_enter_btn.setEnabled(project and bool(doc) and ready)
+        self.detect_all_btn.setVisible(project and len(self.state.get('documents',[]))>1)
+        self.review_enter_btn.setVisible(bool(doc))
+        self.review_enter_btn.setText('识别并复核' if (doc or {}).get('needs_detection') else '继续复核')
+        self.import_btn.setVisible(project)
+        for control,active in ((self.new_btn,not project),(self.import_btn,not doc)):
+            name='primary' if active else ''
+            if control.objectName()!=name:
+                control.setObjectName(name)
+                control.style().unpolish(control)
+                control.style().polish(control)
+        self.paste_btn.setVisible(project)
+        self.nav_restore.setVisible(project)
+        self.nav_review.setVisible(bool(doc))
         if not project and self.current_page!='materials':self.navigate('materials')
         for b in (self.new_btn, self.open_btn, self.resource_btn):
             b.setEnabled(ready)
@@ -1563,6 +1769,8 @@ class MainWindow(QMainWindow):
             b.setEnabled(ready and bool(doc))
         self.risk_toggle.setEnabled(ready and bool(doc))
         self.risks.setEnabled(ready and bool(doc))
+        self.audit.setEnabled(ready and bool(doc))
+        self.audit_toggle.setEnabled(ready and bool(doc))
         self.findings.setEnabled(ready)
         self.visual_regions.setEnabled(ready)
         self.visual_detect_btn.setEnabled(ready and bool(doc) and bool(doc.get('pages')))
@@ -1593,6 +1801,7 @@ class MainWindow(QMainWindow):
         self.confirm_btn.setEnabled(review_possible)
         export_ready=review_possible and bool(doc.get('confirmed')) and bool(candidate.get('valid'))
         self.export_btn.setEnabled(export_ready)
+        self.copy_btn.setVisible(bool(candidate.get('text')))
         self.copy_btn.setEnabled(export_ready and bool(candidate.get('text')))
         current_page = self.original_page.pages[self.original_page.index] if self.original_page.pages else {}
         self.word_select_btn.setVisible(bool(current_page))
@@ -1609,8 +1818,34 @@ class MainWindow(QMainWindow):
             self.frame_btn.setChecked(False)
         restored = self.restored or self.state.get('restored') or {}
         self.save_restore_btn.setEnabled(ready and bool(restored) and restored.get('valid', not restored.get('issues')))
+        self.sync_steps(doc or {}, ready, high, visual_pending, incomplete)
         self.progress.setVisible(busy)
         self.cancel_btn.setVisible(busy)
+
+    def sync_steps(self, doc, ready, high, visual_pending, incomplete):
+        # The visible action follows the current document. Only the worker can authorize export.
+        raw = doc.get('needs_detection',False)
+        candidate = doc.get('candidate') or {}
+        blocked = bool(candidate.get('issues')) and not candidate.get('valid')
+        waiting = bool(high or visual_pending)
+        self.redetect.setVisible(not raw)
+        self.redetect.setEnabled(ready and bool(doc))
+
+        self.undo_frame_btn.setVisible(bool(doc.get('regions')))
+        self.edit_text_btn.setVisible(bool(doc.get('pages')))
+        self.tools_btn.setVisible(bool(doc) and (not raw or doc['kind']=='xlsx' or bool(doc.get('pages'))))
+        self.risk_toggle.setVisible(bool(doc.get('risks')) and not waiting and not raw)
+        self.audit_toggle.setVisible(bool(doc.get('review_checks')) and not blocked and not waiting)
+        self.enhance_btn.setVisible(not raw and (incomplete or
+            bool(((self.state.get('resources') or {}).get('has') or {}).get('ready')) and not doc.get('enhancement')))
+        self.resolve_btn.setText(f'处理高风险 {high} 处' if high else '检查图片' if visual_pending else '查看导出问题')
+        self.resolve_btn.setEnabled(ready)
+        step = (self.detect_btn if raw else None if incomplete else
+                self.resolve_btn if waiting or blocked else self.confirm_btn if not doc.get('confirmed')
+                else self.export_btn if candidate.get('valid') else self.generate_btn)
+        for control in (self.detect_btn,self.resolve_btn,self.confirm_btn,self.generate_btn,self.export_btn):
+            control.setVisible(bool(doc) and step is control)
+        self.sync_view_controls()
 
     def new_project(self):
         dialog = CredentialDialog(self)

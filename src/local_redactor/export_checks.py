@@ -36,6 +36,13 @@ def _contexts(doc):
         if (sheet,col) in headings or headings.get((sheet,col-1))==row:
             yield seg['id']
 
+def unchecked_account_numbers(text):
+    # Independently scan the source even if primary detection returned nothing.
+    for m in re.finditer(r'(?<![.\d])\d+(?:[ \t\u00a0\u202f\u3000‐‑‒–—−－﹣-]+\d+)*(?![.\d])',text):
+        if sum(c.isdigit() for c in m.group())<6 or re.fullmatch(r'(?:19|20)\d\d[- ]\d{1,2}[- ]\d{1,2}',m.group()):continue
+        yield m.start(),m.end()
+
+
 def verify_cells(doc, analysis, edits):
     by_cell=defaultdict(list)
     for edit in edits:by_cell[edit['segment_id']].append(edit)
@@ -54,12 +61,12 @@ def verify_cells(doc, analysis, edits):
         if sid not in checked:continue
         if sid not in actual:
             return [_error('missing_cell','导出工作表缺少账号列中的内容，请核对原件。')]
-        # Independently scan the source even if primary detection returned nothing.
-        for m in re.finditer(r'(?<![.\d])\d+(?:[ \t\u00a0\u202f\u3000‐‑‒–—−－﹣-]+\d+)*(?![.\d])',seg['text']):
-            if sum(c.isdigit() for c in m.group())<6 or re.fullmatch(r'(?:19|20)\d\d[- ]\d{1,2}[- ]\d{1,2}',m.group()):continue
-            if (m.start(),m.end(),m.group()) in allowed[sid]:continue
-            if not any(e['start']<=m.start() and e['end']>=m.end() for e in chosen):
-                return [_error('new_sensitive',f"第 {seg['location']['sheet_index']+1} 张表 {seg['location']['cell']} 仍有疑似账号。请标记或明确保留该位置。")]
+        for a,b in unchecked_account_numbers(seg['text']):
+            if (a,b,seg['text'][a:b]) in allowed[sid]:continue
+            if not any(e['start']<=a and e['end']>=b for e in chosen):
+                problem = _error('new_sensitive',f"第 {seg['location']['sheet_index']+1} 张表 {seg['location']['cell']} 仍有疑似账号。请标记或明确保留该位置。")
+                problem['location'] = {k:seg['location'][k] for k in ('sheet','cell') if k in seg['location']}
+                return [problem]
     return []
 
 def verify_ai(path,analysis,groups,entities):

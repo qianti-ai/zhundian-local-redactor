@@ -15,6 +15,8 @@ def visual_label(region):
     kind=region['kind']
     if kind=='ocr_gap':
         return '未读文字'
+    if region.get('ink')=='blue':
+        return '蓝色骑缝章' if kind=='edge_seal' else '蓝色印章'
     if region.get('ink')=='gray':
         if kind=='edge_seal':return '黑白骑缝章'
         return '黑白方章' if region.get('shape')=='square' else '黑白章'
@@ -119,13 +121,16 @@ def _undo(doc,state,item):
             e['inactive']=True  # Preserve restore tokens without learning rejected suggestions.
     del item['undo']
 
-def _adopt(engine,doc,state,item):
+def _adopt(engine,doc,state,item,approval=None):
     if item['source']=='dual_ocr' and item.get('bbox'):
         zone={k:item[k] for k in ('page','media','bbox') if k in item}
         zone['risk_id']=item['id']
         doc.setdefault('regions',[]).append(zone)
         return
     specs=_spans(doc,item)
+    if item['source']=='has':
+        from .has_boundaries import checked_spans
+        specs=checked_spans(doc,state['entities'],item,approval)
     spans=defaultdict(list)
     for sid,a,b,kind in specs:spans[sid].append((a,b,kind))
     retire=[];existing={}
@@ -138,6 +143,10 @@ def _adopt(engine,doc,state,item):
                 continue
             if f.get('manual') or f.get('reviewed') or not f['enabled'] or item['source'] not in {'boundary','alias','has'}:
                 raise RedactorError('conflict','与已有选区或人工决定冲突，请在原文修正选区，或保留当前处理。')
+            if item['source']=='has' and item.get('boundary_change'):
+                # checked_spans verified the entire old selection and any newly visible text.
+                retire.append(f)
+                break
             if item['source']=='has' and (f['kind'] not in {'organization','person','address'}
                     or f['start']<a or f['end']>b or f.get('source')=='has'):
                 raise RedactorError('conflict','建议会缩小保护范围或覆盖其他类型，请对照原文手工调整。')
@@ -184,10 +193,10 @@ def decide(engine,doc,change):
     state=engine._state()
     # Batch decisions are atomic. Unchanged original bytes, previews and page
     # metadata are never duplicated just to update a few flags.
-    saved={k:copy.deepcopy(doc.get(k,[])) for k in ('findings','risks','regions','visual_regions','migration_risks')}
-    entities=copy.deepcopy(state['entities'])
-    counter=state.get('counter',0)
-    previous=state.get('last_alias_action')
+    doc_keys=('findings','risks','regions','visual_regions','migration_risks')
+    state_keys=('entities','counter','last_alias_action')
+    saved={k:copy.deepcopy(doc[k]) for k in doc_keys if k in doc}
+    previous={k:copy.deepcopy(state[k]) for k in state_keys if k in state}
     try:
         visual={r['id']:r for r in doc.get('visual_regions',[])}
         findings={f['id']:f for f in doc['findings']}
@@ -208,14 +217,16 @@ def decide(engine,doc,change):
                 doc['regions']=[zone for zone in doc.get('regions',[]) if zone.get('risk_id')!=key]
                 if decision=='mask':
                     if r['source']=='migration':raise RedactorError('migration','请在原文中补标，再确认已核对原位置。')
-                    _adopt(engine,doc,state,r)
+                    _adopt(engine,doc,state,r,change.get('approved_boundary_id') if len(ids)==1 else None)
             r['decision']=decision
         engine._check_finding_overlaps([f for f in doc['findings'] if f['enabled']])
         sync(doc)
         doc['migration_risks']=[r for r in doc['risks'] if r['source']=='migration' and r['decision']=='pending']
     except Exception:
-        doc.update(saved)
-        state.update(entities=entities,counter=counter,last_alias_action=previous)
+        for obj,keys,prior in ((doc,doc_keys,saved),(state,state_keys,previous)):
+            for key in keys:
+                if key not in prior:obj.pop(key,None)
+            obj.update(prior)
         raise
     if any(risks[i]['source']=='alias' for i in ids):
         for other in state['documents']:

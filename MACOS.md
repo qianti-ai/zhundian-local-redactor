@@ -6,11 +6,13 @@
 
 ## 一、下载并解压
 
-从[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.3)下载 `ZhundianRedactor-Mac-arm64-build-kit.zip`，完整解压到普通本地文件夹。也可以使用项目源码。不要只复制 `.command` 文件，也不要使用 Windows 的 `.venv` 或 LibreOffice 目录。
+从[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.4)下载 `ZhundianRedactor-Mac-arm64-build-kit.zip`，完整解压到普通本地文件夹。也可以使用项目源码。不要只复制 `.command` 文件，也不要使用 Windows 的 `.venv` 或 LibreOffice 目录。
 
 打开 Mac“终端”，输入 `cd `（末尾有空格），把解压后的文件夹拖入终端，然后按回车。该文件夹应包含 `build-macos.command` 和 `pyproject.toml`。
 
-## 二、先运行，不打包
+## 二、先运行标准版
+
+以下步骤使用标准版。环境准备完成后，用虚构样本即可在本机练习脱敏和还原，全程无需注册账号。
 
 依次执行：
 
@@ -38,7 +40,7 @@ bash build-macos.command
 | 文件 | 用途 |
 | --- | --- |
 | `ZhundianRedactor.app` | Mac 程序，可放入“应用程序” |
-| `ZhundianRedactor-0.1.0-macOS-arm64.dmg` | 用于复制、安装的磁盘映像 |
+| `ZhundianRedactor-0.2.0b4-macOS-arm64.dmg` | 用于复制、安装的磁盘映像 |
 | `macos-build-report.json` | 本次构建与自动检查结果 |
 
 `dist/macos/latest-build.json` 记录最近一次成功构建的文件位置。不要将失败过程中产生的中间文件当成完成版。
@@ -56,10 +58,11 @@ bash build-macos.command
 自动检查成功表示构建和内置样本通过，不等于所有文档或完整使用环境通过。请先使用仓库虚构样本，在真实桌面完成：
 
 1. 新建事项，导入 Word、Excel、扫描 PDF 和图片。
-2. 运行识别、取消误报、补标，查看原件与实际成果对照。
-3. 导出脱敏稿，再将含代号的返回稿导入同一事项并还原。
-4. 测试任务取消、退出后重新打开事项和加密备份。
-5. 断网重复上述流程，确认没有依赖外部 Python 或 Office。
+2. 运行“批量识别”，进入“脱敏复核”。检查“风险”和“复查”两份清单，试着取消误报和补标漏项。
+3. 点击“确认复核并生成预览”，放大检查账号、签章和页边。确认后点“导出脱敏成果”。
+4. 在原事项的“返回稿还原”页，将刚导出的 DOCX 当作返回稿导入，核对代号是否恢复原词。
+5. 测试任务取消、退出后重新打开事项和加密备份。
+6. 断网重复上述流程，确认没有依赖外部 Python 或 Office。
 
 完整无外发验证还需监测应用及转换子进程的网络活动，不能仅以“断网能用”替代。全项目记录见[验证状态](docs/验证状态.md)。
 

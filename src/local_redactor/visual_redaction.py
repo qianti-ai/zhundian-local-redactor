@@ -10,6 +10,8 @@ from PIL import Image, ImageDraw, ImageFont
 from .code_regions import detect_codes, visual_issues
 from .gray_seals import detect_gray_seals
 from .square_seals import detect_square_seals
+from .seal_ink import find_ink_clusters
+from .seal_audit import audit_ink
 from .ocr_geometry import join_identifiers, join_wrapped_addresses, requires_line_mask
 
 
@@ -83,7 +85,8 @@ def detect_stamps(image):
         arc=False
         if len(contour)>=12:
             (cx,cy),(ew,eh),angle=cv2.fitEllipse(contour)
-            if min(ew,eh)>=minimum*1.5 and .65<=ew/max(1,eh)<=1.55 and max(ew,eh)<min(h,w)*1.2:
+            if (min(ew,eh)>=minimum*1.5 and .65<=ew/max(1,eh)<=1.55
+                    and max(ew,eh)<min(h,w)*1.2 and (edge or max(ew,eh) < 1.65*min(bw,bh))):
                 points=contour[:,0,:].astype(float)-[cx,cy]
                 theta=np.deg2rad(angle);cs,sn=np.cos(theta),np.sin(theta)
                 u=(points[:,0]*cs+points[:,1]*sn)/(ew/2)
@@ -131,7 +134,27 @@ def detect_stamps(image):
                 break
         else:
             merged.append(item)
+    _merge_ink(merged,find_ink_clusters(small,image.size))
     return sorted(merged,key=lambda item:(item['bbox'][1],item['bbox'][0]))
+
+
+def _merge_ink(found, additions):
+    for item in additions:
+        box = item['bbox']
+        for saved in found:
+            other = saved['bbox']
+            common = _overlap(box, other)
+            small,large = sorted((_area(box), _area(other)))
+            if common / large >= .47 or (common / small > .86 and (
+                    saved['kind']==item['kind']=='edge_seal' or small > .42*large)):
+                # Distinct close-by imprints should not be combined simply
+                # because an overextended edge proposal reaches another box.
+                if small > .40*large or common / small > .94:
+                    saved['bbox'] = [(min if i < 2 else max)(x,y)
+                                     for i,(x,y) in enumerate(zip(box,other))]
+                    break
+        else:
+            found.append(item)
 
 
 def prepare_ocr(image):
@@ -143,8 +166,11 @@ def prepare_ocr(image):
     for candidate in red_stamps:
         x0,y0,x1,y1=candidate['bbox']; area=rgb[y0:y1,x0:x1]
         r,g,b=[area[:,:,i].astype(np.int16) for i in range(3)]
-        red=(r>80)&(r-g>18)&(r-b>15)
-        area[red]=255
+        if candidate.get('ink') == 'blue':
+            colored = (b-r>14)&(b-g>7)&(r>80)
+        else:
+            colored = (r>80)&(r-g>12)&(r-b>10)
+        area[colored]=255
     return Image.fromarray(rgb),candidates
 
 
@@ -205,6 +231,13 @@ def read_image(image, runtime, *, returning=False, validation=False):
         return original, []
     if validation:
         stamps = detect_stamps(image)
+        # Do not enlarge a retained object with a differently padded second
+        # estimate. New evidence elsewhere has its own, separately checked box.
+        for item in audit_ink(image):
+            box = item['bbox']
+            if not any(_overlap(box,other['bbox']) >= .55*max(
+                    _area(box),_area(other['bbox'])) for other in stamps):
+                stamps.append(item)
     else:
         cleaned, stamps = prepare_ocr(image)
         red_stamps=[c for c in stamps if c.get('ink')!='gray']
@@ -213,8 +246,7 @@ def read_image(image, runtime, *, returning=False, validation=False):
     candidates = _visual_regions(stamps,detect_codes(image))
     if hasattr(runtime, 'recover_ocr'):
         original, gaps = runtime.recover_ocr(image, original, candidates)
-        if not validation:
-            candidates.extend(gaps)
+        candidates.extend(g for g in gaps if not validation or g.get('recheck'))
     return join_wrapped_addresses(join_identifiers(original)), candidates
 
 

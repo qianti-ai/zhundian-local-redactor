@@ -19,7 +19,7 @@ def missing_rows(pixels, records, ignore=()):
         return []
     heights = [r['bbox'][3]-r['bbox'][1] for r in records]
     line = max(10, round(np.median(heights)) if heights else round(min(h,w)/48))
-    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    threshold, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     if cv2.countNonZero(ink) > ink.size * .35:
         return []
     # A dark table grid can set the global threshold below the much paler
@@ -34,17 +34,48 @@ def missing_rows(pixels, records, ignore=()):
         rulings = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
                                    cv2.getStructuringElement(cv2.MORPH_RECT, size))
         ink[cv2.dilate(rulings, np.ones((3,3), np.uint8)) > 0] = 0
-    for x,y,a,b in [r['bbox'] for r in records] + list(ignore):
+    excluded = [r['bbox'] for r in records] + list(ignore)
+    for x,y,a,b in excluded:
         ink[max(0,y):b,max(0,x):a] = 0
-    # Project across narrow gaps in characters and between words. Avoid
-    # connecting adjacent baselines or treating isolated noise as a word.
-    join = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3,round(line*.67))|1, 3))
+
+    # A faint diagonal watermark can glue a whole row to a neighbouring
+    # baseline. Search the darker strokes separately, allowing the wider
+    # tracking used in headings. The second mask is for locating text only.
+    count = cv2.countNonZero(ink)
+    if not count:
+        return []
+    # Already recognized black type may dominate Otsu's page threshold.
+    # Estimate the darker decile of the *remaining* ink so faded text can
+    # still be located. Cap the adjustment to avoid restoring pale streaks.
+    hist = cv2.calcHist([gray], [0], ink, [256], [0,256])
+    foreground = int(np.searchsorted(np.cumsum(hist), count*.1))
+    cutoff = max(round(threshold*.85), min(180, foreground+25))
+    dark = cv2.bitwise_and(ink, cv2.compare(gray, cutoff, cv2.CMP_LE))
+    candidates = _strips(dark, line, excluded, spaced=True)
+    # Do not send two overlapping crops to OCR. Suppress the dark line's
+    # fragments while preserving the first pass for pale type and small print.
+    for x,y,a,b in candidates:
+        ink[y:b,x:a] = 0
+    candidates.extend(_strips(ink, line, excluded + candidates, spaced=False))
+    return sorted(candidates, key=lambda box: (box[1], box[0]))
+
+
+def _strips(ink, line, excluded, *, spaced):
+    h,w = ink.shape
+    gap = round(line * (1.3 if spaced else .67))
+    join = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3,gap)|1, 3))
     grouped = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, join)
+    # Closing must never bridge a previously read field or a masked region.
+    for x,y,a,b in excluded:
+        grouped[max(0,y):b,max(0,x):a] = 0
     cs,_ = cv2.findContours(grouped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     areas = []
     for c in cs:
         x,y,bw,bh = cv2.boundingRect(c)
-        if not max(7,.32*line) <= bh <= 1.65*line or not 1.65*bh <= bw <= 75*bh:
+        if spaced:
+            if not max(9,.45*line) <= bh <= 2.15*line or not 3*bh <= bw <= 75*bh:
+                continue
+        elif not max(7,.32*line) <= bh <= 1.65*line or not 1.65*bh <= bw <= 75*bh:
             continue
         crop = ink[y:y+bh,x:x+bw]
         if not .065 < cv2.countNonZero(crop)/(bw*bh) < .57:
@@ -54,7 +85,7 @@ def missing_rows(pixels, records, ignore=()):
             continue
         pad = max(1,round(.13*bh))
         areas.append([max(0,x-pad), max(0,y-pad), min(w,x+bw+pad), min(h,y+bh+pad)])
-    return sorted(areas,key=lambda box:(box[1],box[0]))
+    return areas
 
 
 def recognize_rows(ocr, pixels, areas):
@@ -102,7 +133,41 @@ def recover(ocr, image, records, excluded):
             if row['confidence'] >= .8 and useful >= 2 and .28 <= stretch / useful <= 1.9:
                 added.append(dict(row, ocr_source='recovered'))
             elif stretch >= 4:
-                uncertain.append({'kind':'ocr_gap', 'bbox':row['bbox']})
+                uncertain.append({'kind':'ocr_gap', 'bbox':row['bbox'], 'recheck':True})
     if not added:
         return records, uncertain
     return sorted([*records, *added], key=lambda row:(row['bbox'][1],row['bbox'][0])), uncertain
+
+
+def recheck_gap(region, original, analysis):
+    """Return True for a new unreadable strip in an actual output image.
+
+    Require the same page or embedded image and substantial coverage. An
+    unrelated line or a small overlap with an approved edit is insufficient.
+    Explicitly kept visual regions are handled by the visual validator.
+    """
+    if region.get('kind') != 'ocr_gap' or not region.get('recheck'):
+        return False
+    x,y,a,b = region['bbox']
+    area = max(1, (a-x)*(b-y))
+
+    def covers(loc):
+        if any(loc.get(k) != region.get(k) for k in ('page','media')):
+            return False
+        for part in loc.get('ocr_parts') or [loc]:
+            if 'bbox' not in part:
+                continue
+            left,top,right,bottom = part['bbox']
+            overlap = max(0,min(a,right)-max(x,left))*max(0,min(b,bottom)-max(y,top))
+            if overlap >= .85*area:
+                return True
+        return False
+
+    # The re-rendered, searchable PDF may already contain a readable native
+    # row at the same position. Its content is checked independently.
+    if any(seg.get('text','').strip() and seg.get('location',{}).get('native')
+           and covers(seg['location']) for seg in analysis.get('segments',())):
+        return False
+    marked = {f['segment_id'] for f in original.get('findings',()) if f.get('enabled')}
+    return not any(seg.get('id') not in marked and seg.get('text','').strip()
+                   and covers(seg.get('location',{})) for seg in original.get('segments',()))

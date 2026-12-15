@@ -126,30 +126,88 @@ def detect_codes(image):
         raise RedactorError('code_detector', '二维码或条形码定位失败，请重新检查本页，已停止导出。') from None
 
 
-def visual_issues(original, analysis):
-    """Validate the actual output, including newly detected or moved codes and stamps.
+def _visual_failure(region, message):
+    location = {k:region[k] for k in ('page','media','bbox') if k in region}
+    where = f"第 {region['page']+1} 页" if 'page' in region else '内嵌图片'
+    kind = region['kind']
+    code = ('code_residual' if kind in CODE_KINDS else
+            'ocr_gap_residual' if kind == 'ocr_gap' else 'seal_residual')
+    return dict(code=code, blocking=True, kind=kind, location=location,
+                message=f'导出复查在{where}{message}')
 
-    Allow a retained code only on its explicitly reviewed page/media and
-    rectangle. A single exception cannot exempt multiple matches.
-    """
-    kinds = CODE_KINDS | {'seal','edge_seal'}
+
+def _same_region(saved, region):
+    if any(saved.get(k) != region.get(k) for k in ('kind','page','media')):
+        return False
+    if saved.get('ink','red') != region.get('ink','red'):
+        return False
+    a,b = region['bbox'], saved['bbox']
+    # Cap every side's displacement. A nearby mark or moved box must not
+    # inherit a decision even when the enclosing rectangle is large.
+    if _intersection(a,b) < .90*max(_area(a),_area(b)):
+        return False
+    return all(abs(a[i]-b[i]) <= max(2, round(.05*(b[(i%2)+2]-b[i%2]))) for i in range(4))
+
+
+def _check_paint(original, analysis):
+    """Inspect pixels of the reopened output independently of object recognition."""
+    from PIL import Image
+    from collections import defaultdict
+    selected = defaultdict(list)
+    for mark in original.get('visual_regions',[]):
+        if mark.get('enabled') and mark.get('kind') in ('seal','edge_seal'):
+            selected[(mark.get('page'),mark.get('media'))].append(mark)
+    if not selected:
+        return
+    frames = {(None,p['media']) if p.get('media') else (i,None): p
+              for i,p in enumerate(analysis.get('pages',[]))}
+    for key, marks in selected.items():
+        page = frames.get(key)
+        if not page or not page.get('path'):
+            for mark in marks:
+                yield _visual_failure(mark,'缺少用于核对印章遮蔽的图像。')
+            continue
+        try:
+            with Image.open(page['path']) as image:
+                for mark in marks:
+                    x,y,r,b = mark['bbox']
+                    if not (0 <= x < r <= image.width and 0 <= y < b <= image.height):
+                        yield _visual_failure(mark,'发现印章遮蔽区域超出图像。')
+                        continue
+                    # Allow a narrow interpolation/JPEG fringe. Text and
+                    # handwriting are not a substitute for opaque paint.
+                    pad = min(3,(min(r-x,b-y)-1)//2)
+                    crop = image.crop((x+pad,y+pad,r-pad,b-pad)).convert('RGB')
+                    if max(channel[1] for channel in crop.getextrema()) > 48:
+                        yield _visual_failure(mark,'发现印章遮蔽区域未完全涂黑，请重新核对。')
+        except (OSError, ValueError):
+            yield _visual_failure(marks[0],'无法读取印章遮蔽区域。')
+
+
+def visual_issues(original, analysis):
+    """Validate output and respect each explicitly kept object at most once."""
+    from .ocr_recovery import recheck_gap
+    kinds = CODE_KINDS | {'seal','edge_seal','ocr_gap'}
     exempt = [r for r in original.get('visual_regions', []) if
               r.get('kind') in kinds and r.get('reviewed') and r.get('enabled') is False]
+    issues = []
     for region in analysis.get('validation_regions', analysis.get('visual_regions', [])):
-        if region['kind'] not in kinds:
+        kind = region['kind']
+        if kind not in kinds:
+            continue
+        if kind == 'ocr_gap' and not recheck_gap(region, original, analysis):
             continue
         for i, saved in enumerate(exempt):
-            if any(saved.get(k) != region.get(k) for k in ('kind','page','media')):
-                continue
-            a,b = region['bbox'], saved['bbox']
-            if _intersection(a,b)/max(_area(a),_area(b)) >= .75:
+            if _same_region(saved, region):
                 exempt.pop(i)
                 break
         else:
-            where = f"第 {region['page']+1} 页" if 'page' in region else '内嵌图片'
-            if region['kind'] not in CODE_KINDS:
-                return [{'code':'seal_residual', 'blocking':True,
-                         'message':f'导出复查在{where}发现未经明确保留的印章或骑缝章，请重新核对遮蔽范围。'}]
-            return [{'code':'code_residual', 'blocking':True,
-                     'message':f'导出复查在{where}发现未经明确保留的二维码或条形码，请重新遮蔽。'}]
-    return []
+            if kind in CODE_KINDS:
+                message = '发现未经明确保留的二维码或条形码，请重新遮蔽。'
+            elif kind == 'ocr_gap':
+                message = '发现疑似未读文字，请核对原图。'
+            else:
+                message = '发现未经明确保留的印章或骑缝章，请重新核对遮蔽范围。'
+            issues.append(_visual_failure(region, message))
+    issues.extend(_check_paint(original, analysis))
+    return issues

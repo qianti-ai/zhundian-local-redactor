@@ -23,6 +23,10 @@ def pending(risk):
     return risk.get('decision', 'pending') == 'pending'
 
 
+def _boundary_preview(change):
+    return f"当前　{change['before']}\n建议　{change['after']}"
+
+
 def counts(doc):
     risks = doc.get('risks', [])
     left = sum(pending(r) for r in risks)
@@ -114,7 +118,8 @@ class RiskPanel(QWidget):
     def fill(self):
         self.visible_ids = sorted(
             [key for key, risk in self.records.items() if pending(risk) or not self.only_open.isChecked()],
-            key=lambda key: (not pending(self.records[key]), self.records[key]['level'] != 'high'))
+            key=lambda key: (not pending(self.records[key]), self.records[key]['level'] != 'high',
+                             'boundary_change' not in self.records[key]))
         self.items.blockSignals(True)
         self.items.clear()
         self.checked.clear()
@@ -132,6 +137,9 @@ class RiskPanel(QWidget):
                      '嵌入图片' if risk.get('media') or loc.get('media') else
                      f'第 {page+1} 页' if isinstance(page, int) else '正文')
             short = ' '.join((risk.get('original') or risk.get('reason', '')).split())
+            if change := risk.get('boundary_change'):
+                label = 'HaS 机构边界' if pending(risk) else label
+                short = change['before'] + ' → ' + change['after']
             item = QListWidgetItem(f'{label}  ·  {place}\n{short[:100]}')
             item.setToolTip('<qt>' + escape(short) + '</qt>')
             item.setData(Qt.ItemDataRole.UserRole, key)
@@ -218,7 +226,15 @@ class RiskPanel(QWidget):
             source = current.get('source', '')
             region_label = current.get('original') if current.get('region_id') else None
             detail = f'{region_label or SOURCES.get(source, source)}  ·  {current.get("reason", "")}'
-            if current.get('original') and not region_label:
+            if change := current.get('boundary_change'):
+                detail = _boundary_preview(change)
+                if current.get('manual_only'):
+                    detail += '\n' + current['reason']
+                elif change['exposed']:
+                    detail += '\n不再遮蔽　' + '、'.join(change['exposed'])
+                else:
+                    detail += '\n【】内为机构名称，每个选区单独替换。'
+            elif current.get('original') and not region_label:
                 detail += '\n' + current['original']
         elif self.items.count():
             detail = '点击条目定位到原件。高风险须明确处理后才能导出。'
@@ -232,20 +248,47 @@ class RiskPanel(QWidget):
                           '勾选可批量处理。取消筛选可撤销决定。')
         actions = {self.records[k].get('action_label') or '遮蔽' for k in keys}
         action = next(iter(actions)) if len(actions) == 1 else '遮蔽'
+        if len(keys) > 1 and any(self.records[k].get('boundary_change', {}).get('exposed') for k in keys):
+            actions.clear()
+            self.hint.setText('缩短选区会使部分文字可见，请取消勾选后逐项核对。')
+        self.keep.setText('不采纳' if keys and all(self.records[k]['source'] == 'has' for k in keys) else '保留')
         self.mask.setText(action if len(action) <= 8 else '采纳建议')
         self.mask.setToolTip(action if len(actions) <= 1 else '请分开处理不同类型的建议')
         self.mask.setEnabled(bool(keys) and len(actions) == 1 and
-                             all(self.records[k]['source'] != 'migration' for k in keys))
+                             all(self.records[k]['source'] != 'migration' and not self.records[k].get('manual_only')
+                                 for k in keys))
         self.keep.setEnabled(bool(keys))
+        self.reset.setVisible(bool(keys) and all(not pending(self.records[k]) for k in keys))
+        self.select_similar.setVisible(len(self.visible_ids)>1)
+        for control in (self.previous, self.next):
+            control.setVisible(len(self.visible_ids)>1)
         self.reset.setEnabled(bool(keys) and all(not pending(self.records[k]) for k in keys))
 
     def apply(self, decision):
         keys = self._target_keys()
         if not keys or not self.isEnabled():
             return
-        if decision == 'keep' or len(keys) > 1 or self.records[keys[0]]['source'] == 'alias':
+        request = {'ids': [key[1] for key in keys], 'decision': decision}
+        current = self.records[keys[0]]
+        change = current.get('boundary_change')
+        if decision == 'mask' and not self.mask.isEnabled():
+            return
+        if decision == 'mask' and change and change['exposed']:
+            detail = escape(_boundary_preview(change)).replace('\n', '<br>')
+            shown = '、'.join('“' + escape(part) + '”' for part in change['exposed'])
+            note = (f'<qt>{detail}<br><br>【】内的机构名将替换为代号。<br>'
+                    f'<b>原来遮蔽的 {shown} 将以原文显示。</b><br>确认仅调整这一处吗？</qt>')
+            if QMessageBox.question(self, '核对机构边界', note,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            request['approved_boundary_id'] = current['id']
+        elif decision == 'keep' or len(keys) > 1 or current['source'] == 'alias':
             action = {'keep': '明确保留', 'mask': self.mask.text(), 'pending': '撤销决定'}[decision]
             note = '保留的内容可能出现在外发文件中。' if decision == 'keep' else ''
+            if decision == 'keep' and all(self.records[k]['source'] == 'has' for k in keys):
+                action = '不采纳'
+                note = '将使用采纳这些建议前的标记。'
             if decision == 'mask' and self.records[keys[0]]['source'] == 'alias':
                 note = '将同时查找并关联本文件中的全称和简称。'
             if QMessageBox.question(self, '复核风险',
@@ -253,4 +296,4 @@ class RiskPanel(QWidget):
                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
-        self.decide.emit({'risk_decision': {'ids': [key[1] for key in keys], 'decision': decision}})
+        self.decide.emit({'risk_decision': request})

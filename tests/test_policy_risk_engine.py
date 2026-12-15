@@ -67,11 +67,11 @@ def test_alias_is_only_suggested_and_each_form_restores(e):
     assert not [r for r in other['risks'] if r['source']=='alias']
 
 def test_split_two_adjacent_organizations(e):
-    text='河南理工大学中国知网许可协议'
+    text='示例理工大学星海知网许可协议'
     d=analyzed(e,text)
     r=next(r for r in d['risks'] if r['source']=='boundary')
     choose(e,d,r)
-    assert [f['original'] for f in d['findings'] if f['enabled']]==['河南理工大学','中国知网']
+    assert [f['original'] for f in d['findings'] if f['enabled']]==['示例理工大学','星海知网']
     assert restore_text(generate(e,d)['text'],e._state()['entities'])[0]==text
 
 def test_high_risk_cannot_be_batch_confirmed_even_when_disabled(e):

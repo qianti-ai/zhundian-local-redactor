@@ -17,8 +17,8 @@ from .export_checks import verify_ai, verify_cells, detect_numbers
 from . import risks, profiles
 from .has import HasScanner
 
-DETECTION_VERSION = 5
-VISUAL_VERSION = 3
+DETECTION_VERSION = 6
+VISUAL_VERSION = 4
 
 
 def digest(path):
@@ -40,6 +40,7 @@ class Engine:
         self.detector=Detector(self.runtime.root)
         self.has=HasScanner(self.runtime.root)
         self.vault=None; self.restored=None
+        self._review_cache = {}
 
     def status(self):
         status=self.runtime.status()
@@ -53,6 +54,7 @@ class Engine:
     def create_project(self,name,password,profile='general'):
         profiles.profile(profile)
         self.has.close()
+        self._review_cache = {}
         if not name.strip(): raise RedactorError('name','请输入事项名称。')
         if len(password)<8: raise RedactorError('password','事项密码至少需要 8 个字符。')
         if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
@@ -65,6 +67,7 @@ class Engine:
 
     def open_project(self,path,password):
         self.has.close()
+        self._review_cache = {}
         if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
         path=Path(path)
         if path.suffix.lower() in {'.zip','.zdbackup'}:
@@ -79,7 +82,6 @@ class Engine:
                 for n in names: (target/n).write_bytes(z.read(n))
             path=target
         if self.vault: self.vault.close(); self.vault=None
-        self.has.close()
         self.vault=Vault(path,password)
         self.restored=None
         for doc in self._state()['documents']:
@@ -93,7 +95,7 @@ class Engine:
             if doc.get('detection_version',1)<DETECTION_VERSION or doc.get('needs_visual_refresh'):
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
-                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，补查银行账号、扫描漏行、黑白章和骑缝章。旧版选区若发生变化，请重新复核。历史还原字典仍保留。','blocking':False})
+                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，补查银行账号、扫描漏行、同词漏选和印章。旧版选区若发生变化，请重新复核。历史还原字典仍保留。','blocking':False})
         return self.snapshot()
 
     def _save(self): self.vault.save()
@@ -249,7 +251,8 @@ class Engine:
             add_accounts(doc,predictions)
         learned=[e for e in state['entities'] if not e.get('inactive') and (e['kind']!='organization' or is_valid_organization(e['original']))]
         lookup={(e['original'],e['kind']):e for e in learned if not e.get('split')}
-        known={e['original']:e for e in learned if not e.get('split')}
+        ambiguous = {e['original'] for e in learned if e.get('split')}
+        known={e['original']:e for e in learned if e['original'] not in ambiguous}
         literal_words=[word for word in known if not word.isdigit()]
         known_pattern=re.compile('|'.join(re.escape(w) for w in sorted(literal_words,key=len,reverse=True))) if literal_words else None
         for segment in doc['segments']:
@@ -312,18 +315,13 @@ class Engine:
             result=self.has.scan(doc['segments'],doc['findings'],progress=advance)
             if not result.get('complete') or doc['revision']!=revision:
                 raise RedactorError('has_incomplete','内容或识别结果不完整，请重试。')
-            segments={s['id']:s['text'] for s in doc['segments']}
-            pending=[]
-            for candidate in result['candidates']:
-                a,b=candidate['start'],candidate['end']
-                text=segments.get(candidate['segment_id'],'')
-                if not 0<=a<b<=len(text) or text[a:b]!=candidate['original']:
-                    raise RedactorError('has_anchor','无法验证增强识别位置，请重试。')
-                reason='与原有选区冲突，请核对并在原文中调整。' if candidate.get('conflict') else '增强识别建议补标，请核对原文。'
-                pending.append({**candidate,'level':'medium','decision':'pending','reason':reason,'action_label':'采纳并脱敏'})
+            from .has_boundaries import review_suggestions
+            pending=review_suggestions(doc,self._state()['entities'],result['candidates'])
+            boundaries=sum('boundary_change' in r for r in pending)
             doc['risks'].extend(pending)
             status.update(status='complete',processed=result['chunks'],total=result['chunks'],
-                          message=f"新增 {len(pending)} 个建议，{result['unmatched']} 个无法定位的模型输出已丢弃，{result['skipped_numeric']} 段纯数字沿用规则。")
+                          boundaries=boundaries,
+                          message=f"新增 {len(pending)} 个建议，含 {boundaries} 处机构边界。{result['unmatched']} 个无法定位的模型输出已丢弃，{result['skipped_numeric']} 段纯数字沿用规则。")
             self._save()
             return self.snapshot()
         except Exception as exc:
@@ -478,6 +476,11 @@ class Engine:
 
     def update_review(self,document_id,updates):
         doc=self._document(document_id); state=self._state()
+        if 'repair' in updates:
+            if set(updates) != {'repair'} or doc.get('needs_detection'):
+                raise RedactorError('stale','请重新识别后再处理复查提示。')
+            from .review_audit import repair
+            return repair(self, doc, updates['repair'])
         if 'risk_decision' in updates:
             if doc.get('needs_detection'):raise RedactorError('detect_first','请先完成自动识别。')
             risks.decide(self,doc,updates['risk_decision'])
@@ -704,6 +707,10 @@ class Engine:
         textpath=target.with_suffix('.ai.txt'); textpath.write_text(text,encoding='utf-8',newline='')
         errors.extend(verify_ai(textpath,analysis,aliases,self._state()['entities']))
         doc['candidate']={'path':str(target),'text_path':str(textpath),'pages':analysis.get('pages',[]),'segments':analysis['segments'],'kind':analysis['kind'],'text':text,'valid':not errors,'issues':errors,'warnings':result.get('warnings',[]),'revision':doc['revision'],'dictionary_version':self._state()['revision'],'alias_groups':aliases,'sha256':digest(target),'text_sha256':digest(textpath)}
+        if errors and analysis.get('validation_segments'):
+            doc['candidate']['review_segments'] = [
+                {'text':seg['text'],'location':{k:loc[k] for k in ('page','media','bbox') if k in loc}}
+                for seg in analysis['validation_segments'] if 'bbox' in (loc:=seg.get('location',{}))]
         doc['status']='ready' if not errors else 'blocked'; self._save()
         return self.snapshot()
 
@@ -779,10 +786,21 @@ class Engine:
         state=self._state()
         result={'project':{k:state[k] for k in ['id','name','revision']},'documents':copy.deepcopy(state['documents']),'entities':copy.deepcopy(state['entities']),'resources':self.status(),'policy':state['policy']}
         result['project']['path']=str(self.vault.path/'project.zdv')
+        from .review_audit import checks
+        cache = self.__dict__.setdefault('_review_cache', {})
+        split = frozenset(e['original'] for e in state['entities'] if e.get('split') and not e.get('inactive'))
+        for doc in result['documents']:
+            key = (doc.get('revision'), (doc.get('candidate') or {}).get('sha256'),
+                   doc.get('needs_detection'), split, repr((doc.get('candidate') or {}).get('issues',[])))
+            cached = cache.get(doc['id'])
+            if not cached or cached[0] != key:
+                cached = cache[doc['id']] = (key, checks(doc,state['entities']))
+            doc['review_checks'] = copy.deepcopy(cached[1])
         if self.restored: result['restored']=self.restored
         return result
 
     def close(self):
         if hasattr(self,'has'):self.has.close()
+        self._review_cache = {}
         if self.vault: self.vault.close(); self.vault=None
         self.workspace.close()

@@ -10,7 +10,7 @@ from release_integrity import runtime_digest, source_digest, sha
 from build_release import local_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.2.0-beta.3'
+VERSION = '0.2.0-beta.4'
 REQUIRED_SELFTEST_CHECKS = {'bundled_resources_verified','txt_roundtrip','docx_roundtrip',
                            'xlsx_roundtrip','png_roundtrip','backup_reopen','native_gui_render'}
 
@@ -106,8 +106,8 @@ def package(root=ROOT, tests_path=None, *, enhanced=False):
            if enhanced else '本版含常规识别、扫描件补读和印章复核。需要 HaS 补查时请另选增强版。\n')
         + '这是 Windows 64 位便携测试版。完整解压，再双击 ZhundianRedactor.exe；不要单独复制 EXE。\n'
         '依赖、字体、OCR/NER 模型和 LibreOffice 已随包提供，不需要另外安装 Python 或 Office。\n'
-        '先用“固定虚构样本”体验：新建事项 → 导入 → 自动识别 → 人工复核 → 生成成果 → 导出。\n'
-        '只向 AI 上传脱敏成果；原件、字典与事项备份留在本机。返回稿导入原事项后核对还原结果。\n'
+        '先用“固定虚构样本”练习。新建事项 → 导入文件 → 识别并复核 → 确认复核并生成预览 → 导出脱敏成果。\n'
+        '只对外发送检查过的脱敏成果。原件、字典与事项备份留在本机。返回稿导入原事项后核对还原结果。\n'
         '自动识别和 OCR 可能漏报，签名、印章、图片及低质量扫描件尤其需要逐页复核。\n'
         '妥善保存事项密码；没有服务器找回功能。不要把还原稿误传到外部平台。\n'
         '当前版本通过开发机虚构材料自检，不代表已经通过干净电脑、完整联网监测或真实客户材料验收。\n'
