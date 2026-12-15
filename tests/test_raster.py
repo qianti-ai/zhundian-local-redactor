@@ -236,6 +236,19 @@ def test_return_pdf_reocr_keeps_same_line_image_text_between_native_runs(tmp_pat
     assert '联系电话：' in ''.join(s['text'] for s in doc['segments'] if s['location'].get('native'))
 
 
+def test_match_uses_full_character_width_but_keeps_mixed_image_text():
+    from local_redactor.raster import _matching_ocr_boxes
+
+    # A compressed hidden layer ends with very narrow punctuation. The text
+    # after the field label is only present in the pixels of the second row.
+    cells = [[i*28, 10, i*28+28, 55] for i in range(5)]
+    ink = cells[:-1] + [[117, 19, 121, 51]]
+    row = {'text':'联系电话：', 'location':{'native_character_boxes':ink, 'native_match_boxes':cells}}
+    box = [0, 10, 223, 55]
+    assert _matching_ocr_boxes([{'text':'联系电话：','bbox':box}], [row]) == [box]
+    assert not _matching_ocr_boxes([{'text':'联系电话：1234','bbox':box}], [row])
+
+
 def test_return_pdf_second_ocr_failure_blocks_restoration(tmp_path, assets):
     source = tmp_path / 'native.pdf'
     c = canvas.Canvas(str(source))

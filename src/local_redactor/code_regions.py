@@ -146,9 +146,10 @@ def visual_issues(original, analysis):
                 exempt.pop(i)
                 break
         else:
+            where = f"第 {region['page']+1} 页" if 'page' in region else '内嵌图片'
             if region['kind'] not in CODE_KINDS:
                 return [{'code':'seal_residual', 'blocking':True,
-                         'message':'导出复查发现未经明确保留的印章或骑缝章，请重新核对遮蔽范围。'}]
+                         'message':f'导出复查在{where}发现未经明确保留的印章或骑缝章，请重新核对遮蔽范围。'}]
             return [{'code':'code_residual', 'blocking':True,
-                     'message':'导出复查发现未经明确保留的二维码或条形码，请重新遮蔽。'}]
+                     'message':f'导出复查在{where}发现未经明确保留的二维码或条形码，请重新遮蔽。'}]
     return []

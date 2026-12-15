@@ -140,19 +140,50 @@ def join_identifiers(records):
         if len(parts)==1 or count<6:
             continue
         used.update(taken)
-        boxes = [p['bbox'] for p in parts]
-        bounds = [min(b[0] for b in boxes), min(b[1] for b in boxes),
-                  max(b[2] for b in boxes), max(b[3] for b in boxes)]
-        spans, offset, chars = [], 0, []
-        for p in parts:
-            size = len(p['text'])
-            spans.append(dict(ocr_location(p), start=offset, end=offset+size))
-            chars.extend(p.get('char_boxes') or [None]*size)
-            offset += size
-        joined[i] = {'text':''.join(p['text'] for p in parts), 'bbox':bounds,
-                     'confidence':min(p.get('confidence',0) for p in parts),
-                     'char_boxes':chars,'ocr_parts':spans}
+        joined[i] = _combined(parts)
     return [joined.get(i,row) for i,row in enumerate(records) if i not in used]
+
+
+def _combined(parts):
+    boxes = [p['bbox'] for p in parts]
+    bounds = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+              max(b[2] for b in boxes), max(b[3] for b in boxes)]
+    spans, offset, chars = [], 0, []
+    for p in parts:
+        size = len(p['text'])
+        spans.append(dict(ocr_location(p), start=offset, end=offset+size))
+        chars.extend(p.get('char_boxes') or [None]*size)
+        offset += size
+    return {'text':''.join(p['text'] for p in parts), 'bbox':bounds,
+            'confidence':min(p.get('confidence',0) for p in parts),
+            'char_boxes':chars,'ocr_parts':spans}
+
+
+_ADDRESS_HEAD = re.compile(r'(?:住所地?|住址|地址)[：: ]*[^，,。；;：:\n]{1,45}$')
+_ADDRESS_END = re.compile(
+    r'^[\u4e00-\u9fffA-Za-z0-9０-９（）()、·#/. \-‐‑‒–—―－～]{0,45}'
+    r'(?:号|室|单元|楼|栋|层|街道|园区|工业园|大厦|小区|村|路|巷)'
+    r'[。；;，,]?$')
+
+
+def join_wrapped_addresses(records):
+    """Rejoin an explicitly labelled address only across adjacent lines in one column."""
+    result = []
+    for row in records:
+        prev = result[-1] if result else None
+        if (prev and _ADDRESS_HEAD.search(prev['text']) and _ADDRESS_END.fullmatch(row['text'])
+                and not any(r.get('ocr_parts') or r.get('ocr_conflict') for r in (prev,row))
+                and not re.search(r'第.{0,5}条|账号|案号|编号|电话|[收发]票|^第', row['text'])):
+            x,y,a,b = prev['bbox']
+            left,top,right,bottom = row['bbox']
+            height=b-y
+            if (.65*height <= bottom-top <= 1.5*height and -.2*height <= top-b <= height
+                    and abs(x-left) <= 2.5*height and a-x >= 8*height
+                    and min(right,a)-max(left,x) > 1.5*height):
+                result[-1] = _combined([prev,row])
+                continue
+        result.append(row)
+    return result
 
 
 def ocr_location(record, **coordinates):
@@ -212,6 +243,11 @@ def image_parts(segment, edits):
     text = segment['text']
     raw = segment.get('raw_text', text)
     apply_edits(text, edits)  # Validate logical spans before projecting.
+    if raw != text and not edits:
+        # After a correction we cannot assign individual letters to the old
+        # pieces. Check every mask against the entire union before emitting text.
+        yield segment, []
+        return
     for i,span in enumerate(spans):
         a,b = span['start'],span['end']
         ident = f"{segment['id']}:part{i}"
@@ -223,8 +259,6 @@ def image_parts(segment, edits):
             tokens = ' '.join(e['replacement'] for e in edits)
             local = [{'segment_id':ident, 'start':0, 'end':b-a,
                       'replacement':tokens if i==0 else ''}] if edits else []
-            if not edits:
-                part['text'] = text if i==0 else ''
         else:
             local = [{'segment_id':ident, 'start':max(a,e['start'])-a,
                       'end':min(b,e['end'])-a,'replacement':e['replacement'] if e['start']>=a else ''}

@@ -20,6 +20,6 @@ Python 依赖还包括 cryptography、openpyxl、python-docx、lxml、Pillow、R
 
 ## 可选的本机增强识别
 
-标准包不携带 HaS 权重及推理绑定。内测构建可加入腾讯玄武实验室发布的原版 [HaS_Text_0209_0.6B_Q4](https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B_Q4/tree/24fa20ec46069e3355a5bef30879b616e3585fa6)（Apache-2.0）及 llama.cpp、llama-cpp-python（MIT）等运行依赖。完整文件来源、摘要、许可和声明随增强构建保存在应用资源目录的 licenses/has 中。具体版本见[增强识别说明](docs/HaS增强识别.md)。
+Windows 增强版包含腾讯玄武实验室发布的原版 [HaS_Text_0209_0.6B_Q4](https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B_Q4/tree/24fa20ec46069e3355a5bef30879b616e3585fa6)（Apache-2.0）及 llama.cpp、llama-cpp-python（MIT）等运行依赖。权重未经修改。文件来源、校验值、许可和声明随增强版保存在 `_internal/resources/licenses/has`。标准版不携带这些可选资源。具体版本见[增强识别说明](docs/HaS增强识别.md)。
 
-本项目的复核、表格校验、遮蔽和映射逻辑独立实现。曾调研 DataInfra-RedactionEverything 的公开能力，未将其源码、配置、样本或模型资产纳入本项目。二维码和一维条码的图形定位复用已随包提供的 OpenCV。
+二维码和一维条码定位、印章候选检测以及扫描件预处理使用 [OpenCV](https://opencv.org/license/)，对应许可随运行包保留。

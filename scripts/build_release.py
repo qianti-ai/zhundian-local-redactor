@@ -49,6 +49,15 @@ def audit_native_sources(staging=None, work=ROOT/'build', reports=ROOT/'artifact
                                  'binaries':binaries,'passed':True},ensure_ascii=False,indent=2),encoding='utf-8')
 
 
+def local_artifact(name):
+    return name.casefold() == '__pycache__' or name.casefold().endswith(
+        ('.dmp', '.mdmp', '.dump', '.pyc', '.pyo', '.log'))
+
+
+def ignored_resources(directory, names):
+    return [name for name in names if local_artifact(name)]
+
+
 def write_manifest(resources):
     """Hash the final resource tree, including any re-signed native components."""
     resources = Path(resources).resolve()
@@ -56,6 +65,8 @@ def write_manifest(resources):
     for file in sorted(resources.rglob('*')):
         if file.is_symlink() and not file.resolve().is_relative_to(resources):
             raise RuntimeError('Resource symlink points outside the bundled resource tree.')
+        if any(local_artifact(part) for part in file.relative_to(resources).parts):
+            continue
         if file.is_file() and file != resources/'manifest.json':
             with file.open('rb') as stream:
                 files[file.relative_to(resources).as_posix()] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -124,7 +135,7 @@ if __name__=='__main__':
     # LibreOffice is a separate process with a private native dependency tree.
     # Passing it through --add-data makes PyInstaller reclassify its DLLs as
     # binaries, recursively flattening dependencies into the Python runtime.
-    shutil.copytree(resources,dest/'_internal'/'resources',dirs_exist_ok=True)
+    shutil.copytree(resources,dest/'_internal'/'resources',dirs_exist_ok=True,ignore=ignored_resources)
     if staging is not None:
         target = dest/'_internal'/'resources'
         prepare_has.bundle(target, staging)
@@ -145,7 +156,7 @@ if __name__=='__main__':
     if staging is None:
         write_build_provenance(ROOT, dest)
     else:
-        # Keep internal builds separate from standard release evidence.
+        # The two editions require independent acceptance reports.
         from release_integrity import source_digest, runtime_digest, sha
         audit = ROOT/'artifacts/enhanced'
         executable = dest/'ZhundianRedactor.exe'
@@ -161,7 +172,7 @@ if __name__=='__main__':
         if source_files(ROOT) != initial_sources:
             raise RuntimeError('Source changed during enhanced build. Please rebuild.')
         (audit/'windows-build-provenance.json').write_text(json.dumps({
-            'schema': 1, 'internal_only': True, 'source_files': initial_sources,
+            'schema': 1, 'edition': 'enhanced', 'source_files': initial_sources,
             'source_sha256': source_digest(ROOT), 'runtime_bundle_sha256': runtime_sha,
             'dependency_lock_sha256': sha(ROOT/'uv.lock'),
             'resources_manifest_sha256': sha(target/'manifest.json')}, indent=2), encoding='utf-8')

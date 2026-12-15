@@ -84,3 +84,17 @@ def test_labelled_or_conventionally_grouped_oversized_account_is_not_partially_s
 def test_contract_label_cannot_whitelist_a_plausible_numeric_identity():
     number='110101199001012352'
     assert any(item['original']==number for item in hits('证据编号：'+number))
+
+
+def test_only_verified_account_closes_its_field_at_linebreak():
+    from local_redactor.export_checks import detect_numbers
+    from collections import Counter
+    token='〔账户_abcdef123456_0001〕'
+    def blocked(text):
+        return bool(detect_numbers([text],{token},Counter()))
+    assert not blocked('收款账号\n'+token+'\r\n327680.00元')
+    assert blocked('账号\n123456')
+    assert blocked('账号：'+token+'987654')
+    assert blocked('账户：'+token+'\n0099817700000084')
+    assert blocked('账户：'+token+'\n开户账号：789012')
+    assert blocked('收款账号：'+token+'\n13812345678')

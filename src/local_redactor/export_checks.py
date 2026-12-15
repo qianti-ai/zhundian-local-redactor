@@ -79,11 +79,21 @@ def verify_ai(path,analysis,groups,entities):
     return []
 
 def detect_numbers(channels,tokens,exempt,*,per_line=False):
+    line_end=re.compile(r'[ \t]*[\r\n]')
+    def placeholder(match):
+        if match.group() not in tokens:
+            return match.group()
+        # A verified account token already fills the field. Removing it as
+        # whitespace can make an unrelated amount on the next line look
+        # like the account. Keep checking any suffix on the very same line.
+        if match.group().startswith('〔账户_') and line_end.match(match.string,match.end()):
+            return '。'
+        return ' '
     for text in channels:
         # Preserve segment boundaries for spreadsheets.
         counts=Counter()
         for part in text.splitlines() if per_line else (text,):
-            part=TOKEN.sub(lambda m:' ' if m.group() in tokens else m.group(),part)
+            part=TOKEN.sub(placeholder,part)
             for hit in independent_number_findings(part):
                 counts[hit['original']]+=1
                 if counts[hit['original']]>exempt[hit['original']]:

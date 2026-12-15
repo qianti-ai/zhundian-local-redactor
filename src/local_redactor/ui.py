@@ -25,6 +25,7 @@ from .branding import BLUE, GOLD, logo_pixmap, app_icon
 from .review_widgets import PageCanvas, ReviewTextEdit
 from .review_locations import finding_rects, page_selections
 from .review_risks import RiskPanel, counts as risk_counts
+from .risks import visual_label
 
 PROFILES = {
     'general': ('通用脱敏', '识别身份、机构、联系方式、账号和详细地址。日期、金额和行政区划默认保留。'),
@@ -561,7 +562,7 @@ class MainWindow(QMainWindow):
         viewbar.addWidget(self.document_picker,2)
         self.files_toggle = button('材料列表', self.toggle_files)
         self.files_toggle.hide()
-        self.findings_toggle = button('敏感项 / 印章', self.toggle_findings)
+        self.findings_toggle = button('敏感项 / 图像', self.toggle_findings)
         self.risk_toggle = button('风险复核', self.open_risks, name='gold')
         self.focus_btn = button('专注对照', self.toggle_focus)
         self.focus_btn.hide()
@@ -792,10 +793,10 @@ class MainWindow(QMainWindow):
         pager.addWidget(self.previous_occurrence_btn);pager.addWidget(self.next_occurrence_btn);positions.addLayout(pager)
         self.inspector_tabs.addTab(positions_host,'同项位置')
         seals_host=QWidget();seals=QVBoxLayout(seals_host);seals.setContentsMargins(4,6,4,4)
-        seal_label=QLabel('印章、骑缝章、二维码和条形码。取消勾选会保留该区域。');seal_label.setWordWrap(True);seals.addWidget(seal_label)
+        seal_label=QLabel('点击定位印章、条码或未读文字。请在“风险”中确认遮蔽或保留。取消勾选会保留该区域。');seal_label.setWordWrap(True);seals.addWidget(seal_label)
         self.visual_regions=QListWidget();self.visual_regions.itemChanged.connect(self.visual_region_changed)
         self.visual_regions.currentItemChanged.connect(self.locate_visual_region);seals.addWidget(self.visual_regions,1)
-        self.visual_detect_btn=button('重新检查印章和条码',self.detect_visuals);seals.addWidget(self.visual_detect_btn)
+        self.visual_detect_btn=button('重新检查印章、条码和文字',self.detect_visuals);seals.addWidget(self.visual_detect_btn)
         self.inspector_tabs.addTab(seals_host,'图像')
         self.risks = RiskPanel()
         self.inspector_tabs.addTab(self.risks, '风险')
@@ -947,9 +948,14 @@ class MainWindow(QMainWindow):
         self.set_focus(False)
 
     def page_changed(self, pane, other, index):
-        if self.sync_pages.isChecked() and index<len(other.pages): other.go(index,emit=False)
-        if pane is self.original_page: self.highlight_regions()
-        if pane is self.original_page:self.render_review_marks()
+        synced = self.sync_pages.isChecked() and 0 <= index < len(other.pages)
+        if synced:
+            other.go(index, emit=False)
+        # Loading a new image clears its overlays, even when the other pane
+        # initiated the page change and no second page_changed signal fires.
+        if pane is self.original_page or (synced and other is self.original_page):
+            self.highlight_regions()
+            self.render_review_marks()
         self.sync_enabled()
 
     def zoom_pages(self,pane,other,factor):
@@ -1024,7 +1030,7 @@ class MainWindow(QMainWindow):
         else: self.status_label.setText('未找到尚未标记的相同原词。')
 
     def detect_visuals(self):
-        if self.current_id: self.submit('detect_visuals',[self.current_id],label='检查印章、二维码和条形码，复查图片文字…')
+        if self.current_id: self.submit('detect_visuals',[self.current_id],label='检查红章、黑白章和条码，复查图片文字…')
 
     def visual_region_changed(self,item):
         if not self.rendering: self.review({'visual_region':{'id':item.data(Qt.ItemDataRole.UserRole),'enabled':item.checkState()==Qt.CheckState.Checked,'reviewed':True}})
@@ -1491,9 +1497,14 @@ class MainWindow(QMainWindow):
         self.finding_count.setText(f'{n} 处识别结果 · 可取消误报或补充遗漏')
         self.visual_regions.clear()
         for region in doc.get('visual_regions',[]):
-            label={'edge_seal': '骑缝章', 'barcode': '条形码', 'qr': '二维码'}.get(region.get('kind'), '印章')
+            label=visual_label(region)
             location=f'第 {region["page"]+1} 页' if 'page' in region and not region.get('media') else '内嵌图片'
-            item=QListWidgetItem(f'{location} · {label}'+(' · 待复核' if not region.get('reviewed') else ''))
+            status='待复核' if not region.get('reviewed') else ('将遮蔽' if region.get('enabled',True) else '已保留')
+            item=QListWidgetItem(f'{location} · {label} · {status}')
+            if region.get('kind')=='ocr_gap':
+                item.setToolTip('此处可能有 OCR 未读出的内容。请对照原图核对，保留后原图中的文字仍然可见。')
+            elif region.get('kind') in ('seal','edge_seal'):
+                item.setToolTip('请核对印章范围。遮蔽时框内重叠的正文也会被盖住。')
             item.setFlags(Qt.ItemFlag.ItemIsEnabled|Qt.ItemFlag.ItemIsSelectable|Qt.ItemFlag.ItemIsUserCheckable)
             item.setData(Qt.ItemDataRole.UserRole,region['id'])
             item.setCheckState(Qt.CheckState.Checked if region.get('enabled',True) else Qt.CheckState.Unchecked)

@@ -39,6 +39,7 @@ jobs:
           tests/test_core.py tests/test_detection_rules.py
           tests/test_account_detection.py tests/test_account_validation.py
           tests/test_ledger.py tests/test_policy_risk_engine.py
+          tests/test_gray_seals.py tests/test_square_seals.py tests/test_ocr_recovery.py
           tests/test_resegment_engine.py tests/test_mac_packaging.py
           tests/test_mac_provision.py tests/test_release_integrity.py
           tests/test_portable_assets.py

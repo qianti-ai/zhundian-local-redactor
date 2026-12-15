@@ -7,9 +7,10 @@ import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 from release_integrity import runtime_digest, source_digest, sha
+from build_release import local_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.2.0-beta.2'
+VERSION = '0.2.0-beta.3'
 REQUIRED_SELFTEST_CHECKS = {'bundled_resources_verified','txt_roundtrip','docx_roundtrip',
                            'xlsx_roundtrip','png_roundtrip','backup_reopen','native_gui_render'}
 
@@ -63,7 +64,11 @@ def check_evidence(root, bundle, tests_path, *, enhanced=False):
                 or result.get('model_sha256') != SHA256 or not result.get('passed') or not result.get('ready')
                 or not result.get('expected') or result.get('matched') != result['expected']):
             raise RuntimeError('Enhanced model self-test did not match the exact frozen build.')
-        extra = {'internal_only':True, 'has_self_test':{k:result[k] for k in
+        licenses = bundle/'_internal/resources/licenses/has'
+        for name in ('Apache-2.0.txt', 'NOTICE.md', 'llama.cpp-LICENSE', 'verified-sources.json'):
+            if not (licenses/name).is_file() or not (licenses/name).stat().st_size:
+                raise RuntimeError('Missing enhanced license or provenance: '+name)
+        extra = {'has_self_test':{k:result[k] for k in
                  ('model_sha256','passed','matched','expected','elapsed_seconds')}}
     return {**extra,'schema':1,'version':VERSION,'edition':'enhanced' if enhanced else 'open-source','status':'prerelease',
         'created_utc':datetime.now(timezone.utc).isoformat(),'platform':'windows-x64',
@@ -96,8 +101,10 @@ def package(root=ROOT, tests_path=None, *, enhanced=False):
     if (root/'docs').is_dir():
         shutil.copytree(root/'docs',bundle/'docs',dirs_exist_ok=True)
     (bundle/'先读我.txt').write_text(
-        ('准典本地脱敏 · 增强内测版（仅内部验证） ' if enhanced else '准典本地脱敏 · 标准版 ')+VERSION+'\n\n'
-        '这是 Windows 64 位便携测试版。完整解压，再双击 ZhundianRedactor.exe；不要单独复制 EXE。\n'
+        ('准典本地脱敏 · 增强版 ' if enhanced else '准典本地脱敏 · 标准版 ')+VERSION+'\n\n'
+        + ('已含 HaS 0.6B Q4。常规识别后，可在“脱敏复核”点击“增强识别”并逐项核对建议。\n'
+           if enhanced else '本版含常规识别、扫描件补读和印章复核。需要 HaS 补查时请另选增强版。\n')
+        + '这是 Windows 64 位便携测试版。完整解压，再双击 ZhundianRedactor.exe；不要单独复制 EXE。\n'
         '依赖、字体、OCR/NER 模型和 LibreOffice 已随包提供，不需要另外安装 Python 或 Office。\n'
         '先用“固定虚构样本”体验：新建事项 → 导入 → 自动识别 → 人工复核 → 生成成果 → 导出。\n'
         '只向 AI 上传脱敏成果；原件、字典与事项备份留在本机。返回稿导入原事项后核对还原结果。\n'
@@ -113,7 +120,9 @@ def package(root=ROOT, tests_path=None, *, enhanced=False):
         (p.relative_to(bundle).parts[0] in allowed_dirs or p.relative_to(bundle).as_posix() in allowed_files)]
     if any(p.is_symlink() or not p.resolve().is_relative_to(bundle) for p in paths):
         raise RuntimeError('Unexpected linked file in release payload.')
-    suffix = '-enhanced-internal' if enhanced else ''
+    if any(local_artifact(part) for path in paths for part in path.relative_to(bundle).parts):
+        raise RuntimeError('Crash dump, local log or bytecode cache in release payload. Rebuild first.')
+    suffix = '-enhanced' if enhanced else ''
     target = distribution/f'ZhundianRedactor-{VERSION}-windows-x64{suffix}.zip'
     pending = target.with_suffix('.zip.partial')
     with zipfile.ZipFile(pending,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,

@@ -4,7 +4,6 @@ import copy
 import uuid
 import re
 from .errors import RedactorError
-from .profiles import suggestions
 
 _VISUAL={'qr':'二维码','barcode':'条形码','seal':'印章','edge_seal':'骑缝章'}
 
@@ -12,15 +11,27 @@ def risk(source,reason,*,level='medium',**fields):
     return dict(id=uuid.uuid4().hex,source=source,reason=reason,level=level,
                 decision='pending',**fields)
 
+def visual_label(region):
+    kind=region['kind']
+    if kind=='ocr_gap':
+        return '未读文字'
+    if region.get('ink')=='gray':
+        if kind=='edge_seal':return '黑白骑缝章'
+        return '黑白方章' if region.get('shape')=='square' else '黑白章'
+    return _VISUAL.get(kind,'视觉敏感区')
+
 def from_visual(region):
-    name=_VISUAL.get(region['kind'],'视觉敏感区')
-    entry=risk(region['kind'],f'疑似{name}，请核对遮蔽范围，或明确保留。',level='high',
+    name=visual_label(region)
+    reason=('此处疑似有文字未读出，请查看原图。含敏感信息时请遮蔽，否则请明确保留。'
+            if region['kind']=='ocr_gap' else f'疑似{name}，请核对遮蔽范围，或明确保留。')
+    entry=risk(region['kind'],reason,level='high',
                original=name,region_id=region['id'],
-               **{k:region[k] for k in ('page','media','bbox') if k in region})
+               **{k:region[k] for k in ('page','media','bbox','ink','shape') if k in region})
     if region.get('reviewed'):entry['decision']='mask' if region.get('enabled') else 'keep'
     return entry
 
 def rebuild(doc):
+    from .profiles import suggestions
     from .ocr_geometry import requires_line_mask
     entries=[from_visual(r) for r in doc.get('visual_regions',[])]
     entries.extend(doc.get('migration_risks',[]))

@@ -8,7 +8,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .code_regions import detect_codes, visual_issues
-from .ocr_geometry import join_identifiers, requires_line_mask
+from .gray_seals import detect_gray_seals
+from .square_seals import detect_square_seals
+from .ocr_geometry import join_identifiers, join_wrapped_addresses, requires_line_mask
 
 
 def _ring_seals(mask, minimum, original_scale, image):
@@ -118,13 +120,27 @@ def detect_stamps(image):
                 duplicate=True
                 break
         if not duplicate: merged.append(item)
+    # Colour and geometry may describe the same faded impression. Merge
+    # only substantially coincident boxes, never a small neighbouring seal.
+    for item in detect_gray_seals(image) + detect_square_seals(image):
+        box=item['bbox']
+        for old in merged:
+            other=old['bbox']
+            if _overlap(box,other)/max(_area(box),_area(other)) >= .55:
+                old['bbox']=[(min if i<2 else max)(a,b) for i,(a,b) in enumerate(zip(box,other))]
+                break
+        else:
+            merged.append(item)
     return sorted(merged,key=lambda item:(item['bbox'][1],item['bbox'][0]))
 
 
 def prepare_ocr(image):
     candidates=detect_stamps(image)
+    red_stamps=[c for c in candidates if c.get('ink')!='gray']
+    if not red_stamps:
+        return image,candidates
     rgb=np.array(image.convert('RGB'),copy=True)
-    for candidate in candidates:
+    for candidate in red_stamps:
         x0,y0,x1,y1=candidate['bbox']; area=rgb[y0:y1,x0:x1]
         r,g,b=[area[:,:,i].astype(np.int16) for i in range(3)]
         red=(r>80)&(r-g>18)&(r-b>15)
@@ -174,23 +190,45 @@ def _merge_stamp_ocr(original, cleaned, stamps):
     return sorted(result, key=lambda row:(row['bbox'][1], row['bbox'][0]))
 
 
+def _visual_regions(stamps, codes):
+    # A square finder pattern is not a second object. Require near-total
+    # coincidence to avoid hiding a distinct stamp next to a QR code.
+    return [s for s in stamps if not (s.get('shape')=='square' and any(
+            c['kind']=='qr' and _overlap(s['bbox'],c['bbox'])/max(_area(s['bbox']),_area(c['bbox']))>.75
+            for c in codes))] + codes
+
+
 def read_image(image, runtime, *, returning=False, validation=False):
     """Only the raw bitmap may supply validation/return text. Always recheck codes on validation."""
     original = runtime.ocr(image)
-    if validation:
-        return join_identifiers(original), detect_codes(image)+detect_stamps(image)
-    if returning:
+    if returning and not validation:
         return original, []
-    cleaned, stamps = prepare_ocr(image)
-    if stamps:
-        original = _merge_stamp_ocr(original, runtime.ocr(cleaned), stamps)
-    return join_identifiers(original), stamps + detect_codes(image)
+    if validation:
+        stamps = detect_stamps(image)
+    else:
+        cleaned, stamps = prepare_ocr(image)
+        red_stamps=[c for c in stamps if c.get('ink')!='gray']
+        if red_stamps:
+            original = _merge_stamp_ocr(original, runtime.ocr(cleaned), red_stamps)
+    candidates = _visual_regions(stamps,detect_codes(image))
+    if hasattr(runtime, 'recover_ocr'):
+        original, gaps = runtime.recover_ocr(image, original, candidates)
+        if not validation:
+            candidates.extend(gaps)
+    return join_wrapped_addresses(join_identifiers(original)), candidates
 
 
 def visual_notices(regions, segments):
     messages = []
     if any(r['kind'] in ('seal','edge_seal') for r in regions):
-        messages.append(('stamp_review','发现疑似印章或骑缝章，已对照原图与去章图识别。请核对遮挡范围及框内正文。'))
+        messages.append(('stamp_review','发现疑似印章或骑缝章。遮蔽会同时覆盖框内正文，请逐项检查范围。'))
+    if any(r.get('ink')=='gray' for r in regions):
+        messages.append(('gray_seal','黑白章与正文可能重叠，识别时保留原图。请检查章边、签名和浅色残印。'))
+    if any(r['kind']=='ocr_gap' for r in regions):
+        messages.append(('ocr_gap','有疑似文字未能可靠读出，请在风险清单中定位并决定是否遮蔽。'))
+    recovered=sum(s['location'].get('ocr_source')=='recovered' for s in segments)
+    if recovered:
+        messages.append(('ocr_recovered',f'局部补读了 {recovered} 处文字，请对照原件确认。'))
     if any(r['kind'] in ('qr','barcode') for r in regions):
         messages.append(('code_review','发现疑似二维码或条形码，请选择遮蔽或明确保留。'))
     conflicts = sum(bool(s['location'].get('ocr_conflict')) for s in segments)
@@ -216,7 +254,7 @@ def inspect_visuals(document, runtime=None, work_dir=None):
     for index,page in enumerate(document.get('pages',[])):
         if document['kind'] in {'docx','xlsx'} and not page.get('media'): continue
         with Image.open(page['path']) as image:
-            candidates=detect_stamps(image)+detect_codes(image)
+            candidates=_visual_regions(detect_stamps(image),detect_codes(image))
         location={'media':page['media']} if page.get('media') else {'page':index}
         found.extend(visual_candidates(candidates,**location))
     return found

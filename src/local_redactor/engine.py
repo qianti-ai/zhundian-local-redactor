@@ -18,7 +18,7 @@ from . import risks, profiles
 from .has import HasScanner
 
 DETECTION_VERSION = 5
-VISUAL_VERSION = 2
+VISUAL_VERSION = 3
 
 
 def digest(path):
@@ -93,7 +93,7 @@ class Engine:
             if doc.get('detection_version',1)<DETECTION_VERSION or doc.get('needs_visual_refresh'):
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
-                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新，包含银行账号、图片定位和二维码检查。请重新识别补查遗漏；已保存的人工复核与历史还原字典仍保留。','blocking':False})
+                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，补查银行账号、扫描漏行、黑白章和骑缝章。旧版选区若发生变化，请重新复核。历史还原字典仍保留。','blocking':False})
         return self.snapshot()
 
     def _save(self): self.vault.save()
@@ -660,6 +660,8 @@ class Engine:
         channels=['\n'.join(texts),'\n'.join(s['text'] for s in analysis['segments'])]
         if analysis.get('validation_segments'):
             channels.append('\n'.join(s['text'] for s in analysis['validation_segments']))
+        if analysis.get('validation_fragments'):
+            channels.append('\n'.join(analysis['validation_fragments']))
         issues=[i for i in analysis.get('issues',[]) if i.get('blocking')]
         from .visual_redaction import visual_issues
         issues.extend(visual_issues(original,analysis))
@@ -694,6 +696,7 @@ class Engine:
         result=self._write(doc,edits,target,folder)
         analysis=self._analyze(target,folder/'check',validation=True)
         errors=self._validate(doc,target,analysis)
+        result.setdefault('warnings',[]).extend(i['message'] for i in analysis.get('issues',[]) if i.get('code')=='ocr_fragments')
         text='\n'.join(s['text'] for s in analysis['segments'])
         aliases=self._public_aliases(doc)
         if aliases:

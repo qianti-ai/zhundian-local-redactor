@@ -147,6 +147,16 @@ class Runtime:
         except Exception:
             raise RedactorError('ocr_failed', '本页 OCR 处理失败，文件未完成。') from None
 
+    def recover_ocr(self, image, records, excluded):
+        """Use the same already verified OCR engine for missed text strips."""
+        from .ocr_recovery import recover
+        try:
+            return recover(self._ocr, image, records, excluded)
+        except RedactorError:
+            raise
+        except Exception:
+            raise RedactorError('ocr_failed','本页漏行补查未完成，请重新识别。') from None
+
     def _soffice(self) -> Path:
         candidates = soffice_candidates(self.root)
         for candidate in candidates:
@@ -212,7 +222,10 @@ class Runtime:
             for name in ('DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH', 'DYLD_FALLBACK_LIBRARY_PATH',
                          'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'PYTHONHOME', 'PYTHONPATH'):
                 env.pop(name, None)
-            env.update({'SAL_DISABLE_OPENCL': '1', 'SAL_USE_VCLPLUGIN': 'svp'})
+            # Embedded Python otherwise writes path-bearing caches into the
+            # bundled LibreOffice installation on the first conversion.
+            env.update({'SAL_DISABLE_OPENCL': '1', 'SAL_USE_VCLPLUGIN': 'svp',
+                        'PYTHONDONTWRITEBYTECODE': '1'})
             # Network resources are never fetched intentionally; proxy guards prevent accidental HTTP fetches.
             env.update({'http_proxy': 'http://127.0.0.1:9', 'https_proxy': 'http://127.0.0.1:9',
                         'HTTP_PROXY': 'http://127.0.0.1:9', 'HTTPS_PROXY': 'http://127.0.0.1:9', 'NO_PROXY': ''})

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 SOURCES = {
     'has': 'HaS 增强识别', 'ocr': '扫描识别', 'dual_ocr': '双路 OCR', 'visual': '图像检查',
     'alias': '简称关联', 'boundary': '机构边界', 'excel': '表格检查', 'rule': '本地规则',
-    'barcode': '条形码', 'qr': '二维码', 'seal': '印章', 'edge_seal': '骑缝章',
+    'barcode': '条形码', 'qr': '二维码', 'seal': '印章', 'edge_seal': '骑缝章', 'ocr_gap': '未读文字',
     'migration': '旧版复核记录', 'ner': '实体识别',
 }
 
@@ -71,7 +71,7 @@ class RiskPanel(QWidget):
         filters.addWidget(self.only_open)
         filters.addStretch()
         self.select_similar = QPushButton('勾选同类')
-        self.select_similar.setToolTip('勾选当前文件中同一来源、同一操作的未处理项。')
+        self.select_similar.setToolTip('勾选当前文件中同类且操作相同的未处理项。黑白章、方章和骑缝章分开勾选。')
         self.select_similar.clicked.connect(self.toggle_similar)
         filters.addWidget(self.select_similar)
         box.addLayout(filters)
@@ -124,7 +124,7 @@ class RiskPanel(QWidget):
                 continue
             risk = self.records[key]
             high = risk['level'] == 'high'
-            label = {'mask': '已采纳', 'keep': '已保留'}.get(
+            label = {'mask': '将遮蔽' if risk.get('region_id') else '已采纳', 'keep': '已保留'}.get(
                 risk.get('decision'), '高风险' if high else '建议复核')
             loc = self.locations.get(risk.get('segment_id'), {})
             page = risk.get('page') if risk.get('page') is not None else loc.get('page')
@@ -199,7 +199,7 @@ class RiskPanel(QWidget):
         elif selected:
             def category(r):
                 return (r['source'], r['level'], r.get('kind'), r.get('action_label'),
-                        bool(r.get('conflict')))
+                        bool(r.get('conflict')), r.get('ink'), r.get('shape'))
             self.checked = {key for key in self.rows if pending(self.records[key])
                             and category(self.records[key]) == category(selected)}
         self.items.blockSignals(True)
@@ -216,8 +216,9 @@ class RiskPanel(QWidget):
         self.select_similar.setEnabled(bool(self.checked or (current and pending(current))))
         if current:
             source = current.get('source', '')
-            detail = f'{SOURCES.get(source, source)}  ·  {current.get("reason", "")}'
-            if current.get('original'):
+            region_label = current.get('original') if current.get('region_id') else None
+            detail = f'{region_label or SOURCES.get(source, source)}  ·  {current.get("reason", "")}'
+            if current.get('original') and not region_label:
                 detail += '\n' + current['original']
         elif self.items.count():
             detail = '点击条目定位到原件。高风险须明确处理后才能导出。'

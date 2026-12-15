@@ -2,10 +2,11 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from pathlib import Path
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent,Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication
 from PIL import Image
+from local_redactor.risks import from_visual
 from local_redactor.ui import MainWindow
 from test_ui import FakeBridge,sample_state
 
@@ -15,7 +16,13 @@ def workbench():
     app=QApplication.instance() or QApplication([])
     window=MainWindow(FakeBridge());window.timer.stop();window.worker_ready=True
     yield window
-    window.active=None;window.close()
+    # Deliver deferred page fitting while the offscreen widgets still exist.
+    app.processEvents()
+    window.active=None
+    window.pending.clear()
+    window.close()
+    window.deleteLater()
+    app.sendPostedEvents(window,QEvent.Type.DeferredDelete)
 
 
 def state_with_segments():
@@ -84,6 +91,64 @@ def test_page_focus_width_and_synchronized_navigation(workbench,tmp_path):
     assert workbench.result_page.canvas.fit_mode=='manual'
     workbench.toggle_findings()
     assert workbench.right_panel.isVisible()
+
+
+def test_result_paging_redraws_original_ocr_and_visual_marks(workbench,tmp_path):
+    state=sample_state()
+    doc=state['documents'][0]
+    doc['kind']='pdf'
+    for i in range(2):
+        page=tmp_path/f'page-{i}.png'
+        Image.new('RGB',(300,450),'white').save(page)
+        doc['pages'].append({'path':str(page)})
+    doc['candidate']={'pages':doc['pages'],'text':'safe','valid':True}
+    doc['segments'][0].update(text='姓名 张三',location={
+        'page':1,'bbox':[20,20,120,40],'ocr':True,
+        'char_boxes':[[20+i*20,20,40+i*20,40] for i in range(5)]})
+    doc['visual_regions']=[
+        {'id':'seal','kind':'seal','ink':'gray','page':1,'bbox':[40,70,160,190],'enabled':True},
+        {'id':'kept','kind':'ocr_gap','page':1,'bbox':[40,200,100,220],'enabled':False,'reviewed':True}]
+    workbench.state=state
+    workbench.render_snapshot()
+    canvas=workbench.original_page.canvas
+    assert not canvas.mark_items and not canvas.finding_items
+    workbench.sync_pages.setChecked(True)
+    workbench.result_page.go(1)
+    assert workbench.original_page.index==1
+    assert [item.rect().getRect() for item in canvas.mark_items]==[(40,70,120,120)]
+    assert [item.data(0) for item in canvas.finding_items]==['f1']
+    workbench.result_page.go(0)
+    assert not canvas.mark_items and not canvas.finding_items
+    workbench.sync_pages.setChecked(False)
+    workbench.result_page.go(1)
+    assert workbench.original_page.index==0
+    assert not canvas.mark_items and not canvas.finding_items
+
+
+def test_grayscale_and_unread_regions_have_separate_review_actions(workbench):
+    state=sample_state()
+    doc=state['documents'][0]
+    templates=[
+        ('黑白章',dict(kind='seal',ink='gray')),
+        ('黑白骑缝章',dict(kind='edge_seal',ink='gray')),
+        ('黑白方章',dict(kind='seal',ink='gray',shape='square')),
+        ('未读文字',dict(kind='ocr_gap')),
+        ('印章',dict(kind='seal')),
+        ('黑白章',dict(kind='seal',ink='gray'))]
+    doc['visual_regions']=[dict(id=f'v{i}',page=i,bbox=[0,10,25,50],enabled=True,
+                               reviewed=False,**values) for i,(_,values) in enumerate(templates)]
+    doc['risks']=[from_visual(region) for region in doc['visual_regions']]
+    workbench.state=state
+    workbench.render_snapshot()
+    panel=workbench.risks
+    for i,(expected,_) in enumerate(templates):
+        assert workbench.visual_regions.item(i).text()==f'第 {i+1} 页 · {expected} · 待复核'
+        assert panel.items.item(i).text().endswith(expected)
+        panel.items.setCurrentRow(i)
+        assert panel.details.text().startswith(expected)
+    assert '未读' in workbench.visual_regions.item(3).toolTip()
+    panel.select_similar.click()
+    assert panel.checked=={(doc['id'],doc['risks'][i]['id']) for i in (0,5)}
 
 
 def test_visual_region_controls_send_stable_identity(workbench):

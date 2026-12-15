@@ -1,6 +1,6 @@
 [project]
 name = "zhundian-local-redactor"
-version = "0.1.0"
+version = "0.2.0b3"
 description = "Offline Chinese legal document redaction and reversible mapping desktop"
 readme = "README.md"
 license = "Apache-2.0"

@@ -1,6 +1,6 @@
-# HaS Q4 增强识别（内测）
+# HaS Q4 增强识别
 
-标准版无需安装其他组件。增强版在“脱敏复核”中额外提供“增强识别”。先完成常规识别，再选中需要补查的文件。增强识别使用本机 CPU，运行时不需要联网、账号或独立显卡。
+Windows 增强版已带齐所需模型和组件，完整解压即可使用。增强版在“脱敏复核”中额外提供“增强识别”。先完成常规识别，再选中需要补查的文件。增强识别使用本机 CPU，运行时不需要联网、账号或独立显卡。
 
 ## 如何处理建议
 
@@ -13,9 +13,9 @@
 
 - 腾讯玄武实验室 [HaS_Text_0209_0.6B_Q4](https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B_Q4/tree/24fa20ec46069e3355a5bef30879b616e3585fa6) 的 GGUF Q4_K_M 模型，原始文件 396,704,576 字节，未修改权重。该版本模型卡标注 Apache-2.0。仅按官方 NER 输入格式提取建议。
 - [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/c0159f9c1f874da15e94f371d136f5920b4b5335/LICENSE) 与 [llama-cpp-python 0.3.19](https://github.com/abetlen/llama-cpp-python/releases/tag/v0.3.19) 使用 MIT 许可。增强构建包含 Jinja2、MarkupSafe、DiskCache 及其许可。构建时只打包运行所需模块，排除服务端组件。
-- 具体依赖来源、校验摘要和许可文本随增强包放在 `resources/licenses/has`。增强运行时仅调用预装组件，不提供自动下载功能。
+- 具体依赖来源、校验摘要和许可文本随 Windows 增强包放在 `_internal/resources/licenses/has`。增强运行时仅调用预装组件，不提供自动下载功能。
 
-## 内部开发与测试
+## 从源码构建和测试
 
 使用项目锁定的 Python 3.12 环境，支持 Windows x64 和 Apple 芯片 Mac 原生构建。以下命令中 `python` 代表该环境的解释器。仅第一条命令联网，下载目录为独立的 `artifacts/has`，未启用增强的构建不会携带这些资产。
 
@@ -25,9 +25,9 @@ python scripts/prepare_has.py
 python scripts/evaluate_has.py
 ```
 
-评测比较相同的 120 条虚构短文中，规则、标准识别、标准识别加待确认建议三组结果，以类型和起止位置完全一致为命中。输出位于 `artifacts/has-evaluation.json`。即使达到短文本质量门槛，仍需完成目标办公机、安装包、断网和真实格式回归测试才可发布。
+评测比较相同的 120 条虚构短文中，规则、标准识别、标准识别加待确认建议三组结果，以类型和起止位置完全一致为命中。输出位于 `artifacts/has-evaluation.json`。短文本评测不能替代目标办公机上的实际材料复核和断网验证。
 
-在 Windows 执行 `python scripts/build_release.py --with-has`，在 Mac 执行 `python scripts/build_macos.py --with-has`。构建结果位于 `dist/enhanced`，用于内部验证。未传该参数时构建标准版。两个版本的打包证据分开存放。
+在 Windows 执行 `python scripts/build_release.py --with-has`，在 Mac 执行 `python scripts/build_macos.py --with-has`。构建结果位于 `dist/enhanced`。未传该参数时构建标准版。Mac 版本还需要在 Apple 芯片设备上构建和验证。两个版本的打包证据分开存放。
 
 
 ## 2026-12-13 本地对照记录
@@ -49,4 +49,4 @@ python scripts/evaluate_has.py
 
 ### 整段千字补测
 
-同一台 32 GB 开发机上，将上述虚构样本按固定种子打乱拼接，截取 20 段各 1,000 字符的高密度文本。先完成标准识别，再单独计时补查。20 段均完成，耗时中位数 7.77 秒，P95 为 28.95 秒，进程采样内存增量约 1,032 MiB。整段实测与短文本折算的分布不同。这组结果不包括文件转换、OCR、标准识别和人工复核。建议在普通办公机完成独立验证后再决定是否公开增强包。
+同一台 32 GB 开发机上，将上述虚构样本按固定种子打乱拼接，截取 20 段各 1,000 字符的高密度文本。先完成标准识别，再单独计时补查。20 段均完成，耗时中位数 7.77 秒，P95 为 28.95 秒，进程采样内存增量约 1,032 MiB。整段实测与短文本折算的分布不同。这组结果不包括文件转换、OCR、标准识别和人工复核。普通办公电脑上的耗时及内存占用可能不同，建议先用一份短材料试跑。

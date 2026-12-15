@@ -47,14 +47,23 @@ def _native_segments(path: Path, pages: list, password=None, *, include_rotated=
                             continue
                         # Font bounds keep underscores/digits in the same logical line;
                         # tight ink boxes incorrectly split reversible placeholders.
-                        _, loose_bottom, _, loose_top = tp.get_charbox(ci, loose=True)
+                        loose_left, loose_bottom, loose_right, loose_top = tp.get_charbox(ci, loose=True)
+                        advance = box
+                        if include_rotated:
+                            # A colon or bracket may occupy only a few pixels of a
+                            # full-width character cell. Use the cell for exact
+                            # OCR matching only, never as the pixel erase mask.
+                            x0, _ = coordinates.to_bitmap(loose_left, loose_bottom)
+                            x1, _ = coordinates.to_bitmap(loose_right, loose_top)
+                            if 0 < abs(x1-x0) <= 2 * max(1, box[3]-box[1]):
+                                advance = [min(x0, x1, box[0]), box[1], max(x0, x1, box[2]), box[3]]
                         center = (loose_bottom + loose_top) / 2
                         matched = next((line for line in reversed(lines[-8:])
                                         if abs(line['center'] - center) < max(1.6, (loose_top-loose_bottom) * .4)), None)
                         if matched is None:
                             matched = {'center': center, 'chars': []}
                             lines.append(matched)
-                        matched['chars'].append((box, text, left))
+                        matched['chars'].append((box, text, left, advance))
                     for li, line in enumerate(lines):
                         chars = sorted(line['chars'], key=lambda c: c[2])
                         box = [min(c[0][0] for c in chars), min(c[0][1] for c in chars),
@@ -65,6 +74,7 @@ def _native_segments(path: Path, pages: list, password=None, *, include_rotated=
                             # A native line may span image-only words or separate columns.
                             # Mask individual glyphs on return OCR, never the intervening area.
                             location['native_mask_boxes'] = [c[0] for c in chars if not c[1].isspace()]
+                            location['native_match_boxes'] = [c[3] for c in chars for _ in c[1]]
                         result.append({'id': f'p{pi}:native{li}', 'text': ''.join(c[1] for c in chars),
                                        'location': location})
                 finally:
@@ -88,7 +98,8 @@ def _matching_ocr_boxes(records, native_segments):
     candidates = []
     for segment in native_segments:
         letters, boxes = [], []
-        for character, box in zip(segment['text'], segment['location']['native_character_boxes']):
+        loc = segment['location']
+        for character, box in zip(segment['text'], loc.get('native_match_boxes', loc['native_character_boxes'])):
             normalized = normalize(character)
             letters.append(normalized)
             boxes.extend([box] * len(normalized))
@@ -160,6 +171,7 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
         if not records:
             issues.append({'code': 'ocr_empty', 'message': f'第 {index + 1} 页未识别到文字，请检查图片、签名和印章。', 'blocking': False})
     validation_segments=list(segments) if validation else []
+    validation_fragments=[]
     if is_pdf:
         # Native extraction is supplementary. It never replaces mandatory page OCR.
         try:
@@ -193,14 +205,26 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
                         draw.rectangle([max(0, x0-3), max(0, y0-3),
                                         min(uncovered.width, x1+3), min(uncovered.height, y1+3)], fill='white')
                     records = runtime.ocr(uncovered)
+                    fragment_count=0
                     for n, record in enumerate(records):
                         if not record['text'].strip():
                             continue
+                        if validation:
+                            # Removing text-layer glyphs leaves pieces of strokes.
+                            # Inspect even weak fragments for residuals, but never
+                            # insert those OCR guesses into the outgoing AI text.
+                            validation_fragments.append(record['text'])
+                            if record['confidence'] < .8:
+                                fragment_count+=1
+                                continue
                         if record['confidence'] < .8:
                             raise RedactorError('return_ocr_low', f'第 {pi+1} 页图片文字识别不可靠，未生成还原稿；请提供更清晰的返回文件。')
                         retained.append({'id':f'p{pi}:uncovered{n}', 'text':record['text'],
                                          'location':{'page':pi, 'bbox':record['bbox'], 'ocr':True,
                                                      'confidence':record['confidence']}})
+                    if fragment_count:
+                        issues.append({'code':'ocr_fragments','blocking':False,
+                                       'message':f'第 {pi+1} 页复查发现 {fragment_count} 处低置信图像碎片，已检查残留且未写入 AI 文本，请对照页面复核。'})
                 segments = sorted(native + retained, key=lambda s: (s['location']['page'],
                                   s['location']['bbox'][1], s['location']['bbox'][0]))
             else:
@@ -218,7 +242,7 @@ def analyze_raster(path: Path, work_dir: Path, runtime, password: str | None = N
             issues.append({'code': 'native_text_failed', 'message': '原生文字定位不可用，已逐页进行 OCR；请复核文字。', 'blocking': False})
     if not (validation or prefer_native):
         issues.extend(visual_notices(visual_regions,segments))
-    checks = {'validation_regions':visual_regions} if validation else {}
+    checks = {'validation_regions':visual_regions,'validation_fragments':validation_fragments} if validation else {}
     if validation:
         visual_regions = []
     return {**checks,'validation_segments':validation_segments, 'visual_regions':visual_regions, 'kind': 'pdf' if is_pdf else 'image', 'source_path': str(path), 'segments': segments,
