@@ -1,16 +1,36 @@
-# Apple 芯片 Mac 使用与打包
+# Apple 芯片 Mac 安装指南
 
-本仓库提供 Mac 适配代码和构建脚本。**当前仍需在真实 Mac 上完成构建、安装和完整使用验证；构建包和源码 ZIP 都不是现成的 DMG。** 如果想先运行，可以只准备源码环境。
+[下载开源标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg) · [下载校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/SHA256SUMS-macOS.txt)
 
-适用条件：Apple 芯片（M1／M2／M3／M4 等）、macOS 14 或更高版本、原生终端。当前固定依赖不支持本流程在 Intel Mac 或 Rosetta 终端中运行。建议预留约 10 GB 磁盘空间；首次准备需要联网。
+点屏幕左上角的苹果菜单，选择“关于本机”。芯片应为 Apple M 系列（例如 M1、M2、M3、M4），系统需 macOS 14 或更高版本。本版未适配 Intel 芯片。GitHub 的原生安装检查使用 macOS 15。
 
-## 一、下载并解压
+[查看 GitHub 安装测试记录](https://github.com/qianti-ai/zhundian-local-redactor/actions/runs/49810458100) · [本次 DMG 的构建源码](https://github.com/qianti-ai/zhundian-local-redactor/tree/b1bd1f6a776e0e4286e525545e57a730c68d29d4)
 
-从[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.4)下载 `ZhundianRedactor-Mac-arm64-build-kit.zip`，完整解压到普通本地文件夹。也可以使用项目源码。不要只复制 `.command` 文件，也不要使用 Windows 的 `.venv` 或 LibreOffice 目录。
+## 三步安装
+
+1. 双击刚下载的 `.dmg` 文件。
+2. 把 **ZhundianRedactor.app** 拖到同一窗口里的 **Applications** 文件夹，等复制完成。
+3. 推出“准典本地脱敏”磁盘映像，在“应用程序”中打开 **ZhundianRedactor**。无需安装 Python、Office 或额外模型。
+
+本版供测试使用，建议先用虚构材料练习。自动识别会漏检或误报，外发前务必检查实际导出文件。新建事项并记住密码，导入一份文件后点“识别并复核”，再点“确认复核并生成预览”。[图文使用指南](docs/使用指南.md)中有逐步示例。
+
+## 首次打开被系统拦截时
+
+此版本使用临时签名，未使用 Apple Developer ID，也未经过 Apple 公证。GitHub 的自动测试没有模拟浏览器下载后的安全弹窗。
+
+请确认下载来自本项目官方 GitHub 发布页。在“终端”输入 `shasum -a 256 `，在末尾留一个空格，把下载的 DMG 拖进终端并按回车。将输出的 64 位数字与字母和下载的校验值逐位比对。如不一致，请停止安装。
+
+如果你确认来源和文件无误，了解风险且单位允许安装，请按 [Apple 官方说明](https://support.apple.com/zh-cn/102445) 在尝试打开后前往“系统设置 → 隐私与安全性”查看“仍要打开”。如果系统报告恶意软件、文件损坏，或单位设备不允许安装，请停止并联系管理员。无需关闭系统安全功能。
+
+---
+
+## 仅供需要从源码构建的开发者
+
+使用本仓库主分支的源码。旧版构建包可能含已被上游替换的 LibreOffice 摘要。请使用新版构建脚本，保留校验步骤。开发环境首次准备需要联网，并建议预留 10 GB 以上可用空间。
 
 打开 Mac“终端”，输入 `cd `（末尾有空格），把解压后的文件夹拖入终端，然后按回车。该文件夹应包含 `build-macos.command` 和 `pyproject.toml`。
 
-## 二、先运行标准版
+### 准备源码运行环境
 
 以下步骤使用标准版。环境准备完成后，用虚构样本即可在本机练习脱敏和还原，全程无需注册账号。
 
@@ -25,7 +45,7 @@ bash launch-macos.command
 
 以后只需在同一文件夹执行 `bash launch-macos.command`。源码方式依赖此文件夹里的 `.venv` 和 `resources`，请完整保留。
 
-## 三、生成 APP 和 DMG
+### 生成 APP 和 DMG
 
 在同一终端执行：
 
@@ -47,13 +67,7 @@ bash build-macos.command
 
 打开 DMG，把 APP 拖入“应用程序”，再从“应用程序”启动。APP 包含运行环境、模型、字体和转换组件，正常使用不依赖源码目录或外部 Office。
 
-## 四、系统提示无法验证开发者怎么办
-
-默认构建使用本地临时签名，尚未完成 Apple Developer ID 签名和公证。确认文件确实来自自己构建或可信来源后，可按 macOS 提示到“系统设置 → 隐私与安全性”处理打开权限。不要关闭 Gatekeeper 或系统完整性保护。
-
-面向公众分发时，应由有相应 Apple 开发者资质的维护者完成 Developer ID 签名和公证。相关构建参数以 `scripts/build_macos.py --help` 为准。
-
-## 五、构建完成后检查什么
+### 构建完成后检查什么
 
 自动检查成功表示构建和内置样本通过，不等于所有文档或完整使用环境通过。请先使用仓库虚构样本，在真实桌面完成：
 

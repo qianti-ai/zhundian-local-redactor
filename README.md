@@ -10,13 +10,13 @@
 
 ## 下载 v0.2.0-beta.4 公开试用版
 
-Windows 10/11 的 64 位电脑任选一份即可。两版都能离线识别、复核、脱敏和还原，均可打开已有事项。
+Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请选择标准版 DMG。安装后可在本机识别、复核、脱敏和还原。
 
 | 下载 | 怎么选 |
 | --- | --- |
 | [Windows 标准版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0-beta.4-windows-x64.zip) | 建议首次使用选这版。适合日常合同、表格和扫描件，已含文字识别和印章提示。 |
 | [Windows 增强版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0-beta.4-windows-x64-enhanced.zip) | 包含标准版全部功能。额外用 HaS 0.6B Q4 在本机补查人名、机构和地址，耗时和内存占用更高。 |
-| [Apple 芯片 Mac 构建包](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-Mac-arm64-build-kit.zip) | 需要在 Mac 上完成构建。尚未验证原生安装和完整使用流程。 |
+| [Apple 芯片 Mac 标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg) | 适用于 M 系列芯片。打开镜像，将应用拖到 Applications。首次打开请看 [Mac 说明](MACOS.md)。 |
 
 **Windows 启动方法**　右键压缩包，选择“全部解压”，在解压后的文件夹里双击 `ZhundianRedactor.exe`。升级时请解压到新文件夹，避免旧文件混入。
 
@@ -87,16 +87,16 @@ flowchart LR
 
 运行包包含所需环境、模型、字体和文档转换组件，**不需要另外安装 Python、Office 或 WPS，不要求显卡，也不需要 API Key**。材料处理在本机完成，可以断网使用。安装包和验证范围请以对应版本说明为准。
 
-### Mac：下载构建包，在本机生成程序
+### Apple 芯片 Mac 安装
 
-下载同一版本页中的 **`ZhundianRedactor-Mac-arm64-build-kit.zip`**，解压后阅读其中的 `Mac打包使用说明.txt`，在 Mac 上运行 `build-macos.command`。
+[下载标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg)，打开后把 **ZhundianRedactor.app** 拖到 **Applications**。推出镜像，从“应用程序”里启动。模型、中文字体和文档转换组件都随包提供。
 
-需要 **Apple 芯片（M1／M2／M3／M4 等）、macOS 14 及以上**。首次构建需联网准备 Python、依赖和 Mac 版 LibreOffice，之后生成的 APP 包含运行组件。当前提供的是构建包，**不是已经完成 Mac 原生验收的 DMG**。详细步骤见 [Mac 使用与打包](MACOS.md)。
+需要 Apple 芯片和 macOS 14 或更高版本。GitHub 自动安装检查在 macOS 15 上进行。此试用版使用临时签名，未获 Apple 公证，首次打开可能被系统拦截。请先阅读 [安装说明和校验方法](MACOS.md)。
 
 | 平台 | 当前交付方式 | 验证边界 |
 | --- | --- | --- |
 | Windows 10／11，64 位 | 完整离线 ZIP，解压运行 | 开发机与发布自检不等于所有电脑和所有材料均通过 |
-| Apple 芯片 Mac，macOS 14+ | 构建包，在 Mac 生成 APP／DMG | 原生构建、安装与完整使用仍待验证 |
+| Apple 芯片 Mac，macOS 14+ | 标准版 DMG，拖入应用程序 | macOS 15 自动化测试，未在 14 上实测，未完成 Apple 公证 |
 | Intel Mac、Linux | 暂无受支持的安装流程 | 未验证 |
 
 **不要选错下载文件：** GitHub 自动生成的 `Source code (zip)` 以及 **Code → Download ZIP** 都是源码；`portable-assets.zip` 是给源码开发者使用的模型／字体资源。它们不能代替 Windows 完整运行包。
