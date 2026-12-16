@@ -1,10 +1,10 @@
 # Apple 芯片 Mac 安装指南
 
-[下载开源标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg) · [下载校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/SHA256SUMS-macOS.txt)
+[下载开源标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/ZhundianRedactor-0.2.0b5-macOS-arm64.dmg) · [下载校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/SHA256SUMS-macOS.txt)
 
-点屏幕左上角的苹果菜单，选择“关于本机”。芯片应为 Apple M 系列（例如 M1、M2、M3、M4），系统需 macOS 14 或更高版本。本版未适配 Intel 芯片。GitHub 的原生安装检查使用 macOS 15。
+点屏幕左上角的苹果菜单，选择“关于本机”。芯片应为 Apple M 系列（例如 M1、M2、M3、M4），系统需 macOS 14 或更高版本。本版未适配 Intel 芯片。GitHub 的原生安装检查使用 macOS 26。
 
-[查看 GitHub 安装测试记录](https://github.com/qianti-ai/zhundian-local-redactor/actions/runs/49810458100) · [本次 DMG 的构建源码](https://github.com/qianti-ai/zhundian-local-redactor/tree/b1bd1f6a776e0e4286e525545e57a730c68d29d4)
+[查看 GitHub 安装测试记录](https://github.com/qianti-ai/zhundian-local-redactor/actions/runs/49832139398) · [本次 DMG 的构建源码](https://github.com/qianti-ai/zhundian-local-redactor/tree/882a4dca5fe61f37b14310bba6c4f4b1a47877e9)
 
 ## 三步安装
 
@@ -60,7 +60,7 @@ bash build-macos.command
 | 文件 | 用途 |
 | --- | --- |
 | `ZhundianRedactor.app` | Mac 程序，可放入“应用程序” |
-| `ZhundianRedactor-0.2.0b4-macOS-arm64.dmg` | 用于复制、安装的磁盘映像 |
+| `ZhundianRedactor-0.2.0b5-macOS-arm64.dmg` | 用于复制、安装的磁盘映像 |
 | `macos-build-report.json` | 本次构建与自动检查结果 |
 
 `dist/macos/latest-build.json` 记录最近一次成功构建的文件位置。不要将失败过程中产生的中间文件当成完成版。

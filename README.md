@@ -8,19 +8,19 @@
 
 由 **杭州千替智能科技有限公司** 发起。此仓库是独立的开源项目，不包含准典企业版的账号、云端服务或业务材料。
 
-## 下载 v0.2.0-beta.4 公开试用版
+## 下载 v0.2.0-beta.5 公开试用版
 
 Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请选择标准版 DMG。安装后可在本机识别、复核、脱敏和还原。
 
 | 下载 | 怎么选 |
 | --- | --- |
-| [Windows 标准版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0-beta.4-windows-x64.zip) | 建议首次使用选这版。适合日常合同、表格和扫描件，已含文字识别和印章提示。 |
-| [Windows 增强版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0-beta.4-windows-x64-enhanced.zip) | 包含标准版全部功能。额外用 HaS 0.6B Q4 在本机补查人名、机构和地址，耗时和内存占用更高。 |
-| [Apple 芯片 Mac 标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg) | 适用于 M 系列芯片。打开镜像，将应用拖到 Applications。首次打开请看 [Mac 说明](MACOS.md)。 |
+| [Windows 标准版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/ZhundianRedactor-0.2.0-beta.5-windows-x64.zip) | 建议首次使用选这版。适合日常合同、表格和扫描件，已含文字识别和印章提示。 |
+| [Windows 增强版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/ZhundianRedactor-0.2.0-beta.5-windows-x64-enhanced.zip) | 包含标准版全部功能。额外用 HaS 0.6B Q4 在本机补查人名、机构、地址、产品名和药名，耗时和内存占用更高。 |
+| [Apple 芯片 Mac 标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/blob/main/MACOS.md) | 适用于 M 系列芯片。打开镜像，将应用拖到 Applications。首次打开请看 [Mac 说明](MACOS.md)。 |
 
 **Windows 启动方法**　右键压缩包，选择“全部解压”，在解压后的文件夹里双击 `ZhundianRedactor.exe`。升级时请解压到新文件夹，避免旧文件混入。
 
-[全部文件及校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.4) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
+[全部文件及校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.5) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
 
 > **旧版台账请重新检查。** 在早期版本中，多列台账的短账号可能漏进工作簿和配套 AI 文本。升级后请重新识别并核对原文件，重新导出。本地更新不能撤回曾经发送的文件。
 
@@ -36,10 +36,10 @@ Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请
 
 ## 这次更新了什么
 
-- **简化操作。** 文件处理到哪一步，底部就显示对应的主按钮。选中文字后才出现标记按钮，生成预览后才显示左右对照。
-- **查漏标。** 例如合同首页已标了公司名称，后文还出现同一名称时，点“复查”可核对遗漏。短词和人名请逐项确认。已明确取消的位置不会被批量重新标记。
-- **复查图片。** 补查页边骑缝章、浅色印迹、蓝章和扫描漏行。程序还会检查生成后的文件。图片有残留疑点时，先停下来让你核对。印章、签字仍可能漏检，遮蔽框内的正文也会一起消失。
-- **增强版对照机构名。** 点“增强识别”后可对照原来的标记与建议，缩短遮蔽范围须单独确认。[查看增强版说明](docs/HaS增强识别.md)
+- **打开后就能建事项。** 看见“校验中”时，可以先新建或打开事项。第一次用到某项功能时，如果对应组件还没检查完，请稍等。
+- **减少多选。** 例如“由被告承担”中的“承担”不应当作姓名。遇到“第三方”连着公司名称时，会参考同一份材料中出现的公司全称。单独的省市区县默认保留，完整公司名和详细地址里的地名仍随主体一起检查。
+- **补查产品和药名。** 标准版会检查“产品名称”“药品名称”等字段和部分药品标题。Windows 增强版可再点“增强识别”查看建议。请特别检查没有字段名的型号、简称及扫描件。**未采纳的建议不会自动遮蔽。** [查看增强版说明](docs/HaS增强识别.md)
+- **控制同词复用。** 同一事项里，手动补标或逐项采纳的词可帮助识别后续文件。自动识别过一次的词不会仅凭历史字典在其他文件中批量标记。旧代号仍能还原。
 
 打开旧事项，原字典仍能用于还原。要重新导出，请先重新识别、检查标记和图片，再生成新预览。
 
@@ -55,7 +55,7 @@ Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请
 ## 它能帮你做什么
 
 - **外发前检查材料。** 在原文档页面上查看识别位置，左右对照实际脱敏成果，补充遗漏、取消误报。
-- **多份材料保持同一称呼。** 一个事项使用一份字典，同一主体在不同文件中使用稳定代号；同名不同人可以拆开，全称和简称可以关联。
+- **多份材料保持同一称呼。** 一个事项使用一份字典，同一原词按相同类型标记后可复用代号。同名不同人可以拆开，全称和简称可以关联。
 - **处理扫描材料。** 本地 OCR 读取图片文字，再擦除敏感像素；印章、骑缝章等提供疑似区域提示和人工框选。
 - **AI 返回后再还原。** 将返回稿导入原事项，按字典精确替换回原词。被改写、未知或来自其他事项的代号会列出异常，不猜测还原。
 - **不用注册或登录。** Windows 离线包解压后即可在本地处理。是否使用外部工具处理脱敏稿，由你自行决定。
@@ -80,7 +80,7 @@ flowchart LR
 
 ### Windows：下载后直接用
 
-1. 在上方下载表中选择标准版或增强版，也可以打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.4)，在 **Assets** 中选择文件名以 `windows-x64.zip` 或 `windows-x64-enhanced.zip` 结尾的文件。
+1. 在上方下载表中选择标准版或增强版，也可以打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.5)，在 **Assets** 中选择文件名以 `windows-x64.zip` 或 `windows-x64-enhanced.zip` 结尾的文件。
 2. 右键压缩包，选择“全部解压”，放到普通本地文件夹。不要在压缩包预览窗口里运行，也不要只取出 EXE。
 3. 在解压后的目录中找到 **`ZhundianRedactor.exe`**，双击打开。请保留旁边的全部文件和文件夹。
 4. 先使用仓库中的[虚构样本](tests/fixtures/documents)走完一次“导入—复核—导出—还原”，再处理工作材料。
@@ -89,9 +89,9 @@ flowchart LR
 
 ### Apple 芯片 Mac 安装
 
-[下载标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.4/ZhundianRedactor-0.2.0b4-macOS-arm64.dmg)，打开后把 **ZhundianRedactor.app** 拖到 **Applications**。推出镜像，从“应用程序”里启动。模型、中文字体和文档转换组件都随包提供。
+[下载标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/blob/main/MACOS.md)，打开后把 **ZhundianRedactor.app** 拖到 **Applications**。推出镜像，从“应用程序”里启动。模型、中文字体和文档转换组件都随包提供。
 
-需要 Apple 芯片和 macOS 14 或更高版本。GitHub 自动安装检查在 macOS 15 上进行。此试用版使用临时签名，未获 Apple 公证，首次打开可能被系统拦截。请先阅读 [安装说明和校验方法](MACOS.md)。
+需要 Apple 芯片和 macOS 14 或更高版本。GitHub 自动安装检查使用 Apple 芯片运行环境。此试用版使用临时签名，未获 Apple 公证，首次打开可能被系统拦截。请先阅读 [安装说明和校验方法](MACOS.md)。
 
 | 平台 | 当前交付方式 | 验证边界 |
 | --- | --- | --- |
