@@ -300,7 +300,15 @@ def _independent_titles(text, items):
                 yield name
 
 
-def _resolve_names(text, items, independent=None):
+# These contexts link an occurrence to a second name observed in the same
+# document, including on a different page. They are not global strip rules.
+_REFERENCE_END = re.compile(
+    r'(?:第三[方人]|交易对方|相对方|承包方|供应商|承运人|经销商|收款方|付款方|受让方|'
+    r'(?:回单|凭证|记录|流水|清单|合同|附件|协议|材料|发票|账单|名单|明细|表格|文件)(?:内|上|中)(?:的|所列)?)$'
+)
+
+
+def _resolve_names(text, items, independent=None, observed=()):
     """Reconcile conflicting evidence *before* removing overlapping spans.
 
     A company suffix pins the right edge. Accept an interior left edge only
@@ -333,7 +341,9 @@ def _resolve_names(text, items, independent=None):
             for cut in range(a+1,b-2):
                 prefix = text[a:cut]
                 suffix = text[cut:b]
-                corroborated = suffix in titles or (cut,b) in org_edges
+                reference = (not field and suffix.endswith(_FORMAL_TITLE) and suffix in observed
+                             and _REFERENCE_END.search(prefix))
+                corroborated = reference or suffix in titles or (cut,b) in org_edges
                 link = _LINK_BEFORE.search(prefix)
                 party = _PARTY.search(prefix)
                 person = cut in person_ends or (link and a+link.start() in person_ends)
@@ -345,7 +355,7 @@ def _resolve_names(text, items, independent=None):
                 # prefix). Even a repeated shorter suffix does not license a cut.
                 if field and not (person or party or prefix in {'系','为'} or _CLAUSE_CUE.search(prefix)):
                     continue
-                if party or (person and (link or corroborated)) or (
+                if reference or party or (person and (link or corroborated)) or (
                     link and (link.start() == 0 or _CLAUSE_CUE.search(prefix) or suffix in titles)
                 ):
                     item = {**item, 'start':cut, 'original':suffix}
@@ -456,11 +466,13 @@ class Detector:
         # A declaration may occur later or in a different inference window.
         # Scope evidence to this call and never concatenate source locations.
         titles = {name for s in segments for name in _independent_titles(s['text'],result[s['id']])}
+        observed = {p['original'] for items in result.values() for p in items
+                    if p['kind'] == 'organization' and p['original'].endswith(_FORMAL_TITLE)}
         # Batching supplies NER context, not permission to borrow an account label
         # from another source paragraph/page. Re-evaluate account rules locally.
         for segment in segments:
             if not re.search(r'[\u4e00-\u9fffA-Za-z]',segment['text']):continue
             accounts=[p for p in rule_findings(segment['text'],policy) if p['kind']=='bank_account']
             local=[p for p in result[segment['id']] if p['kind']!='bank_account']+accounts
-            result[segment['id']]=non_overlapping(_resolve_names(segment['text'],local,titles))
+            result[segment['id']]=non_overlapping(_resolve_names(segment['text'],local,titles,observed))
         return result

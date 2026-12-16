@@ -136,3 +136,22 @@ def test_held_out_industries_with_pinned_local_model():
         assert ('person', name) in values
     assert not [p for p in detector.find('原告请求，申请人提出，被告认为，被告不服。')
                 if p['kind'] == 'person']
+
+
+@pytest.mark.parametrize('prefix', ['本市内的第三方', '另行联系供应商', '转账凭证中的', '协议上所列'])
+def test_document_reference_requires_separate_evidence_and_no_field(tmp_path, prefix):
+    title = '南京镜川机械有限公司'
+    detector = Detector(tmp_path)
+    detector.find = lambda text, policy: non_overlapping(rule_findings(text, policy))
+    segments = [
+        {'id':'ref','text':prefix+title+'已经交货。'},
+        {'id':'gap','text':'这是虚构的说明。'*60},
+        {'id':'seen','text':title+'负责承运。'},
+        {'id':'longer','text':'甲方：第三方'+title},
+        {'id':'brand','text':'广州'+title+'已收货。'},
+    ]
+    result = detector.find_many(segments)
+    assert entities(result['ref']) == [('organization', title)]
+    assert entities(result['longer']) == [('organization','第三方'+title)]
+    assert entities(result['brand']) == [('organization','广州'+title)]
+    assert entities(detector.find_many(segments[:1])['ref']) != [('organization', title)]
