@@ -150,11 +150,31 @@ def worker_main(inbox, outbox, config: dict, engine_factory=None):
         from .engine import Engine
         engine_factory = Engine
     engine = None
+    warmup = None
     try:
         engine = engine_factory(**{k: Path(v) for k, v in config.items() if v})
-        outbox.put({'event': 'ready'})
+        ready = {'event': 'ready'}
+        if hasattr(engine, 'resource_snapshot'):
+            last_resources = ready['resources'] = engine.resource_snapshot()
+            warmup = threading.Thread(target=engine.status, name='resource-warmup')
+            warmup.start()
+        outbox.put(ready)
         while True:
-            request = inbox.get()
+            # Only this thread sends state. A late command snapshot must never
+            # overwrite a completed background check with an older pending state.
+            if warmup is not None:
+                checking = warmup.is_alive()
+                resources = engine.resource_snapshot()
+                if not checking or resources != last_resources:
+                    outbox.put({'event': 'resources', 'resources': resources, 'checking': checking})
+                    last_resources = resources
+                if not checking:
+                    warmup.join()
+                    warmup = None
+            try:
+                request = inbox.get(timeout=.1 if warmup is not None else None)
+            except queue.Empty:
+                continue
             if request is None:
                 break
             ident, method = request.get('id'), request.get('method')
@@ -187,6 +207,9 @@ def worker_main(inbox, outbox, config: dict, engine_factory=None):
     except Exception:
         outbox.put({'event': 'fatal', 'message': '本地处理进程无法启动，请检查离线资源包是否完整。'})
     finally:
+        if warmup is not None:
+            engine.runtime.stop_checks()
+            warmup.join()
         if engine is not None:
             try:
                 engine.close()

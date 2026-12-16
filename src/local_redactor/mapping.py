@@ -3,11 +3,11 @@ import uuid
 from .textops import apply_edits
 from .errors import RedactorError
 
-LABELS = {'person':'人物','organization':'机构','phone':'电话','id_card':'证件','credit_code':'信用代码','bank_account':'账户','email':'邮箱','address':'地址','date':'日期','amount':'金额','region':'地区','custom':'信息'}
+LABELS = {'person':'人物','organization':'机构','phone':'电话','id_card':'证件','credit_code':'信用代码','bank_account':'账户','email':'邮箱','address':'地址','date':'日期','amount':'金额','region':'地区','product':'产品','drug':'药品','custom':'信息'}
 TOKEN = re.compile(r'〔([^〔〕\n]{1,100})〕')
-SUSPICIOUS = re.compile(r'[〔\[【<][^〔〕\[\]【】<>\n]{0,60}?(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|信息)[_＿][^〔〕\[\]【】<>\n]{0,80}[〕\]】>]')
-FRAGMENT = re.compile(r'(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|信息)[_＿\s]+[A-Za-z0-9]{6,40}[_＿\s]+\d{1,12}')
-TOKEN_START = re.compile(r'(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|信息)[_＿]')
+SUSPICIOUS = re.compile(r'[〔\[【<][^〔〕\[\]【】<>\n]{0,60}?(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|产品|药品|信息)[_＿][^〔〕\[\]【】<>\n]{0,80}[〕\]】>]')
+FRAGMENT = re.compile(r'(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|产品|药品|信息)[_＿\s]+[A-Za-z0-9]{6,40}[_＿\s]+\d{1,12}')
+TOKEN_START = re.compile(r'(?:人物|机构|电话|证件|信用代码|账户|邮箱|地址|日期|金额|地区|产品|药品|信息)[_＿]')
 
 
 def entity_for(state, original, kind, *, force=False, lookup=None):

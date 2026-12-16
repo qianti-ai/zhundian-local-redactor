@@ -17,7 +17,7 @@ from .export_checks import verify_ai, verify_cells, detect_numbers
 from . import risks, profiles
 from .has import HasScanner
 
-DETECTION_VERSION = 6
+DETECTION_VERSION = 7
 VISUAL_VERSION = 4
 
 
@@ -43,7 +43,13 @@ class Engine:
         self._review_cache = {}
 
     def status(self):
+        """Blocking check for explicit diagnostics and the worker's warm-up thread."""
         status=self.runtime.status()
+        status['has']=self.has.status()
+        return status
+
+    def resource_snapshot(self):
+        status=self.runtime.resource_snapshot()
         status['has']=self.has.status()
         return status
 
@@ -95,7 +101,7 @@ class Engine:
             if doc.get('detection_version',1)<DETECTION_VERSION or doc.get('needs_visual_refresh'):
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
-                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，补查银行账号、扫描漏行、同词漏选和印章。旧版选区若发生变化，请重新复核。历史还原字典仍保留。','blocking':False})
+                doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，核对人名、机构、银行账号、产品名和药名，并检查扫描件和印章。历史还原字典仍保留。','blocking':False})
         return self.snapshot()
 
     def _save(self): self.vault.save()
@@ -236,7 +242,7 @@ class Engine:
         self._persist_assets(doc); self._save(); return self.snapshot()
 
     def detect(self,document_id):
-        from .detection import is_valid_organization
+        from .terms import apply_terms
         doc=self._document(document_id); state=self._state()
         if doc.get('needs_visual_refresh'):
             self.detect_visuals(document_id)
@@ -249,20 +255,14 @@ class Engine:
         if doc['kind']=='xlsx':
             from .ledger import add_accounts
             add_accounts(doc,predictions)
-        learned=[e for e in state['entities'] if not e.get('inactive') and (e['kind']!='organization' or is_valid_organization(e['original']))]
-        lookup={(e['original'],e['kind']):e for e in learned if not e.get('split')}
-        ambiguous = {e['original'] for e in learned if e.get('split')}
-        known={e['original']:e for e in learned if e['original'] not in ambiguous}
-        literal_words=[word for word in known if not word.isdigit()]
-        known_pattern=re.compile('|'.join(re.escape(w) for w in sorted(literal_words,key=len,reverse=True))) if literal_words else None
+        apply_terms(doc,state,predictions)
+        # Mapping history keeps numbering stable even for unconfirmed entities.
+        # Only positive review decisions can propagate a literal to new contexts.
+        lookup={(e['original'],e['kind']):e for e in state['entities']
+                if not e.get('split') and not e.get('inactive')}
         for segment in doc['segments']:
             text=segment['text']
             items=predictions[segment['id']]
-            # Learned project words apply to additional documents as well.
-            matches=[(0,len(text),text)] if text in known else ([(m.start(),m.end(),m.group()) for m in known_pattern.finditer(text)] if known_pattern else [])
-            for start,end,value in matches:
-                if not any(start<x['end'] and end>x['start'] for x in items):
-                    items.append({'start':start,'end':end,'original':value,'kind':known[value]['kind'],'confidence':1.0})
             for item in items:
                 entity=entity_for(state,item['original'],item['kind'],lookup=lookup)
                 if item['kind']=='amount' and item['start']==0 and item['end']==len(text) and segment.get('location',{}).get('scalar_type'):
@@ -312,7 +312,9 @@ class Engine:
             status.update(processed=done,total=total)
             if progress:progress(done,total)
         try:
-            result=self.has.scan(doc['segments'],doc['findings'],progress=advance)
+            policy=self._state().get('policy',{})
+            options={'policy':policy} if policy.get('regions') else {}
+            result=self.has.scan(doc['segments'],doc['findings'],progress=advance,**options)
             if not result.get('complete') or doc['revision']!=revision:
                 raise RedactorError('has_incomplete','内容或识别结果不完整，请重试。')
             from .has_boundaries import review_suggestions
@@ -782,9 +784,10 @@ class Engine:
         return {**self.snapshot(),'backup_path':str(destination_path)}
 
     def snapshot(self):
-        if not self.vault: return {'project':None,'documents':[],'entities':[],'resources':self.status()}
+        resources=self.resource_snapshot()
+        if not self.vault: return {'project':None,'documents':[],'entities':[],'resources':resources}
         state=self._state()
-        result={'project':{k:state[k] for k in ['id','name','revision']},'documents':copy.deepcopy(state['documents']),'entities':copy.deepcopy(state['entities']),'resources':self.status(),'policy':state['policy']}
+        result={'project':{k:state[k] for k in ['id','name','revision']},'documents':copy.deepcopy(state['documents']),'entities':copy.deepcopy(state['entities']),'resources':resources,'policy':state['policy']}
         result['project']['path']=str(self.vault.path/'project.zdv')
         from .review_audit import checks
         cache = self.__dict__.setdefault('_review_cache', {})

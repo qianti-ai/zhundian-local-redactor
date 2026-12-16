@@ -19,14 +19,60 @@ REVISION = '24fa20ec46069e3355a5bef30879b616e3585fa6'
 WEIGHTS = 'HaS_Text_0209_0.6B_Q4_K_M.gguf'
 SHA256 = 'f23a575154489bb41ad7ce5c50686f9426fd3c3a6ca350a1236da577204f940f'
 BINDING_VERSION = '0.3.19'
-TYPES = {'组织': 'organization', '地址': 'address', '人名': 'person'}
+TYPES = {'组织': 'organization', '地址': 'address', '人名': 'person',
+         '产品名称': 'product', '药品名称': 'drug'}
 PREFIX = ('<|im_start|>user\nRecognize the following entity types in the text.\n'
-          'Specified types:["组织","地址","人名"]\n<text>')
+          'Specified types:' + json.dumps(list(TYPES), ensure_ascii=False, separators=(',', ':')) +
+          '\n<text>')
 SUFFIX = '</text><|im_end|>\n<|im_start|>assistant\n'
 CONTEXT = 3072
 OUTPUT_BUDGET = 1024
 OVERLAP = 64
 SEGMENT_LIMIT = 1100
+
+
+# Only classify whole candidate strings. A province at the beginning of a
+# company name or street address must never be stripped from that entity.
+_REGION_NAMES = frozenset("""
+    北京 天津 上海 重庆 河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南
+    广东 海南 四川 贵州 云南 陕西 甘肃 青海 台湾 内蒙古 内蒙 广西 西藏 宁夏 新疆 香港 澳门
+    石家庄 太原 沈阳 长春 哈尔滨 南京 杭州 合肥 福州 南昌 济南 郑州 武汉 长沙 广州 海口
+    成都 贵阳 昆明 西安 兰州 西宁 台北 呼和浩特 南宁 拉萨 银川 乌鲁木齐
+    深圳 厦门 青岛 大连 宁波 苏州 无锡 珠海
+""".split())
+_REGION_LEVELS = re.compile(
+    r'(?:[\u4e00-\u9fff]{2,8}(?:省|自治区|特别行政区))?'
+    r'(?:[\u4e00-\u9fff]{2,8}(?:市|自治州|盟|地区))?'
+    r'(?:[\u4e00-\u9fff]{1,8}(?:区|县|旗))?'
+)
+_MORE_THAN_REGION = re.compile(
+    r'街|巷|弄|大道|路(?![南北桥]区)|村|门牌|号|栋|室|大厦|广场|小区|社区|园区|校区|'
+    r'景区|厂区|开发区|工业区|办公区|度假区|超市|公司|集团|银行|商行|中心|医院|'
+    r'法院|学校|大学|学院|事务所|办事处|营业部'
+)
+
+
+def _one_region(value):
+    if not value or len(value) > 32 or _MORE_THAN_REGION.search(value):
+        return False
+    # A model sometimes includes the sales territory qualifier in the span.
+    bare = re.sub(r'(?:市场区域|市场|区域|地区)$', '', value)
+    return bool(bare and (bare in _REGION_NAMES or _REGION_LEVELS.fullmatch(bare)
+                          or _REGION_LEVELS.fullmatch(value)))
+
+
+def standalone_region(value: str) -> bool:
+    """Require every element in a list to be a bare administrative area."""
+    return all(_one_region(re.sub(r'\s+', '', part))
+               for part in re.split(r'[、，,；;/]', value))
+
+
+def within_token(text, start, end):
+    """Keep a short Latin product name out of an unrelated longer identifier."""
+    def latin(c):
+        return c.isascii() and (c.isalnum() or c == '_')
+    return (start > 0 and latin(text[start-1]) and latin(text[start])
+            or end < len(text) and latin(text[end-1]) and latin(text[end]))
 
 
 @dataclass(frozen=True)
@@ -104,6 +150,28 @@ def _decode(payload):
         raise RedactorError('has_format', '增强识别返回格式异常，未采纳本次结果，请重试。') from None
 
 
+def _suggest(pending, by_id, key, literal):
+    sid, start, end, kind = key
+    existing = by_id[sid]
+    if key in pending or any(f['start'] == start and f['end'] == end
+                             and (f['kind'] == kind or not f.get('enabled', True)
+                                  or f.get('manual') or f.get('superseded')) for f in existing):
+        return
+    overlaps = [f for f in existing if start < f['end'] and f['start'] < end]
+    if kind == 'region' and overlaps:
+        # Repeated literals are anchored at every occurrence. Never split a
+        # company, a more detailed address or an existing review into regions.
+        return
+    for old in overlaps:
+        old_key = (sid, old['start'], old['end'], old['kind'])
+        if old.get('source') == 'has' and old_key in pending:
+            pending[old_key]['conflict'] = True
+    item = dict(id=uuid.uuid4().hex, segment_id=sid, start=start, end=end,
+                original=literal, kind=kind, source='has', conflict=bool(overlaps))
+    pending[key] = item
+    existing.append(item)
+
+
 class HasScanner:
     """Single-worker local inference, released when the application locks a matter."""
 
@@ -168,13 +236,16 @@ class HasScanner:
             raise RedactorError('has_incomplete', '增强识别未完成，请重试。')
         return _decode(reply['text'])
 
-    def scan(self, segments, findings, progress=None):
+    def scan(self, segments, findings, progress=None, *, policy=None):
         self._load()
         by_id = defaultdict(list)
         for finding in findings:
             by_id[finding['segment_id']].append(finding)
+        segments = tuple(segments)
+        originals = {s['id']: s['text'] for s in segments}
         windows, skipped = _windows(segments)
-        pending, unmatched, chunks = {}, 0, 0
+        pending, regions, unmatched, chunks = {}, {}, 0, 0
+        include_regions = bool((policy or {}).get('regions'))
         queue = windows[::-1]
         while queue:
             parts = queue.pop()
@@ -190,36 +261,32 @@ class HasScanner:
                 continue
             chunks += 1
             for tag, values in result.items():
-                kind = TYPES[tag]
                 for literal in dict.fromkeys(values):
+                    kind = TYPES[tag]
+                    if kind in {'address', 'organization'} and standalone_region(literal):
+                        kind = 'region'
                     anchored = False
                     for part in parts:
                         for match in re.finditer(re.escape(literal), part.text):
-                            anchored = True
                             start = part.offset + match.start()
                             end = start + len(literal)
+                            if kind in {'product', 'drug'} and within_token(originals[part.identifier], start, end):
+                                continue
+                            anchored = True
                             key = part.identifier, start, end, kind
-                            if key in pending:
-                                continue
-                            existing = by_id[part.identifier]
-                            if any(f['start'] == start and f['end'] == end
-                                   and (f['kind'] == kind or not f.get('enabled', True)
-                                        or f.get('manual') or f.get('superseded')) for f in existing):
-                                continue
-                            overlaps = [f for f in existing if start < f['end'] and f['start'] < end]
-                            # Keep both conflicting alternatives visible. Neither is auto-applied.
-                            for old in overlaps:
-                                if old.get('source') == 'has' and (part.identifier, old['start'], old['end'], old['kind']) in pending:
-                                    pending[(part.identifier, old['start'], old['end'], old['kind'])]['conflict'] = True
-                            item = dict(id=uuid.uuid4().hex, segment_id=part.identifier,
-                                        start=start, end=end, original=literal, kind=kind,
-                                        source='has', conflict=bool(overlaps))
-                            pending[key] = item
-                            existing.append(item)
+                            if kind == 'region':
+                                if include_regions:
+                                    regions[key] = literal
+                            else:
+                                _suggest(pending, by_id, key, literal)
                     if not anchored:
                         unmatched += 1
             if progress:
                 progress(chunks, chunks + len(queue))
+        # Defer these until even overlapping windows have contributed larger
+        # spans. The JSON field order is not a precedence rule.
+        for key, literal in sorted(regions.items(), key=lambda x: -len(x[1])):
+            _suggest(pending, by_id, key, literal)
         return dict(candidates=list(pending.values()), chunks=chunks, unmatched=unmatched,
                     skipped_numeric=skipped, complete=True)
 

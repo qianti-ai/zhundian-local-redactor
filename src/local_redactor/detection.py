@@ -6,6 +6,54 @@ from pathlib import Path
 import numpy as np
 from .errors import RedactorError
 
+_ROLE = (r'(?:被申请人|申请人|原告|被告|联系人|法定代表人|委托代理人|委托诉讼代理人|'
+         r'诉讼代理人|被上诉人|上诉人|申请执行人|姓名)')
+_ROLE_BEFORE = re.compile(_ROLE + r'[：: \t　]*$')
+_PREDICATE = (r'(?:主张|认为|请求|要求|提出|提起|起诉|辩称|答辩|陈述|诉称|承认|认可|否认|'
+              r'承担|负担|提供|提交|指定|委托|授权|申请|同意|确认|支付|履行|应当|已经|依法|'
+              r'到庭|出庭|缺席|签收|签字|签署|违约|反诉|上诉|不服|撤回|撤诉|举证|质证|证明)')
+_NEXT_ROLE = r'(?:以及|及其|和|与|及|诉)(?=' + _ROLE + r'|代理人|律师)'
+_ROLE_PERSON = (_ROLE + r'[：: \t　]*([\u4e00-\u9fff]{2,4}?)(?=[、，,。；;\s（(）)]|$|'
+                + _PREDICATE + r'|' + _NEXT_ROLE + r')')
+_VERB = re.compile(_PREDICATE)
+_ROLE_PHRASE = re.compile(
+    r'(?:代理|委托|法定|诉讼|'
+    r'本人|双方|一方|一审|二审|公司|单位|职员|员工|律师|住所|证据|意见|责任|权利|义务|合同|关系|代表|'
+    r'名下|之间|一并|共同|自行|全部|关于|根据|按照|没有|无需|尚未|明确|实际|直接|'
+    + _ROLE + r'|[方已未均尚不应曾亦须仍又并]?' + _PREDICATE + r')')
+# An unlabelled role in prose is weak evidence. This is a positive signal for
+# rules only, not a whitelist for names from an explicit field or the model.
+_COMMON_INITIAL = frozenset(
+    '王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许邓冯韩曹曾彭萧肖'
+    '田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付傅'
+    '方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严赖孔武戴莫向汤'
+    '常温康施文牛洪包安易聂殷翟章鲁倪庞樊兰葛焦俞辛伍季裴费柳乔欧庄穆'
+    '滕齐祝左管盛尤苗童曲凌舒阮纪颜梅耿郁阎席路蓝戚涂房仇皮单巫乐祁'
+    '郜柴裘应翁邬明吉汲申尚查楚景简关习贲褚尉甄靳解阙岑和平计缪鲍池'
+    '游时宁卓华连秋骆佟闵阚冷卫邢昝邝仲原师慕容司赫诸闻东')
+_COMPOUND = ('欧阳','司马','夏侯','诸葛','慕容','上官','令狐','独孤','皇甫','长孙','公孙',
+             '公羊','南宫','百里','万俟','东方','司徒','司空','闻人','尉迟','赫连','宇文')
+
+
+def role_person(value, *, explicit=False, model=False):
+    """Return the name part of a role field. Never strip a possible surname."""
+    if value.endswith(('公司','银行','大学','支行','事务所','医院','学院','中心','法院')):
+        return ''
+    # A short name may be followed immediately by a verb, even in a table.
+    verb = _VERB.search(value, 2)
+    if verb:
+        value = value[:verb.start()]
+    if not 2 <= len(value) <= 8:
+        return ''
+    if _ROLE_PHRASE.match(value):
+        return ''
+    if not explicit and not model and not value.startswith(_COMPOUND) and (
+        len(value) > 3 or value[0] not in _COMMON_INITIAL
+    ):
+        return ''
+    return value
+
+
 PATTERNS = [
  ('email', r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'),
  # Keep complete web hosts together instead of treating their suffix as an organisation.
@@ -15,7 +63,7 @@ PATTERNS = [
  ('phone', r'(?<!\d)0\d{2,3}[- ]\d{7,8}(?!\d)'),
  ('credit_code', r'(?<![A-Z0-9])[159Y][1239]\d{6}[0-9A-HJ-NPQRTUWXY]{10}(?![A-Z0-9])'),
  ('bank_account', r'(?<![A-Za-z0-9])[0-9]{16,32}(?![A-Za-z0-9])'),
- ('person', r'(?:原告|被告|申请人|被申请人|联系人|法定代表人|委托代理人|姓名)[：:\s]*([\u4e00-\u9fff]{2,4})(?=[，,。；;\s（(]|$)'),
+ ('person', _ROLE_PERSON),
  ('organization', r'(?:[\u4e00-\u9fffA-Za-z0-9]|[（(](?!以下简称|简称|下称)[\u4e00-\u9fffA-Za-z0-9]{1,20}[）)]){2,60}?(?:有限责任公司|股份有限公司|有限公司|律师事务所|公司)'),
  ('address', r'(?:送达地址|通讯地址|联系地址|注册地址|住址|住所地?|地址|邮寄至|送达至|寄送至|送至)[：:\s]*([^，,。；;\n]{5,80})'),
 ]
@@ -82,6 +130,20 @@ _ORG_EVENT_TIME = re.compile(r'已(?:经)?|曾经|尚未|即将')
 _ORG_DEADLINE = re.compile(r'(?<!\d)(?:\d{4}[年./-])?\d{1,2}[月./-]\d{1,2}日?[之以]?[前后]$')
 _CLAUSE_SUBJECT = re.compile(r'本单位|本公司|我司|贵司|你司|我方|贵方|双方|甲方|乙方|我们|个人信息|相关资料|上述材料|本合同|本协议')
 _NAMED_ORG_CONTEXT = re.compile(r'(?:公司名称|单位名称|企业名称|名称|甲方|乙方|丙方|丁方|原告|被告|申请人|被申请人|以下简称|简称|下称)[：:\s“\"「『]*$')
+_PARTY = re.compile(r'(?:被申请人|申请人|原告|被告|甲方|乙方|丙方|丁方|被上诉人|上诉人|委托人|受托人)$')
+_FORMAL_TITLE = ('有限责任公司','股份有限公司','有限公司','律师事务所')
+_ORG_SUFFIX = _FORMAL_TITLE + ('公司','支行','分行','银行','大学','学院','法院','医院','事务所','研究所')
+_LINK_BEFORE = re.compile(
+    r'(?:向|给|由|与|为|对|和|在|及|至|系|诉|同|从|于|由其|与其|'
+    r'任职于|服务于|隶属于|受聘于|就职于|供职于|诉至|起诉|支付|授权|委托|出具|通知|'
+    r'申请|要求|指定|联系|通过|代表|加入|转至|送达|属于|包括|涉及|针对|来自|关于|聘请)$')
+_CLAUSE_CUE = re.compile(
+    r'(?:依法|根据|按照|以上|上述|下列|应当|已经|有关|本案|该|其|仅|经|均|由|向|'
+    r'提供|支付|提交|负责|承担|通知|提出|申请|收取|起诉|判决|诉讼|审理|签订|确认|查明|'
+    r'委托|要求|授权|请求|原告|被告|甲方|乙方|代理人|代表人|[0-9]日)')
+_DECLARED_FIELD = re.compile(
+    r'(?:名称|甲方|乙方|丙方|丁方|原告|被告|申请人|委托人|受托人|开户行|开户银行|'
+    r'收款人|收款单位|账户名称|借款人|担保人)[ \t　]*[：:=＝][ \t　“"「『]*$')
 _ALIAS_DECLARATION = re.compile(r'(?:以下简称|简称|下称)[为作：:\s]*[“\"「『]?([\u4e00-\u9fffA-Za-z0-9]{1,20}?公司)(?=[”\"」』）)、，,。；;\s]|$)')
 
 
@@ -157,11 +219,17 @@ def organization_start(text, start, end):
                 original_start = verb
     start = original_start
     had_context = False
+    party_label = False
     while start < end:
         match = _ORG_LEADING_CONTEXT.match(text[start:end])
         if match:
             start += match.end()
             had_context = True
+            party_label = bool(_PARTY.fullmatch(match.group()))
+        elif party_label and not re.match(r'(?:甲方|乙方|丙方|丁方)', text[start+1:end]):
+            # 与、和、向 can also start a registered name immediately after
+            # a party label. Wait for stronger evidence before discarding them.
+            break
         elif text[start] in '向与和及或给由' and (had_context or text[max(0,start-8):start].endswith(('公司','事务所','）',')'))
                                                   or re.match(r'(?:甲方|乙方|丙方|丁方)', text[start+1:end])):
             start += 1
@@ -182,6 +250,12 @@ def rule_findings(text, policy=None):
         for m in re.finditer(pattern,numeric_text if numeric else text):
             a,b = m.span(1 if m.lastindex else 0)
             confidence = .98
+            if kind == 'person':
+                field = text[m.start():a]
+                name = role_person(text[a:b], explicit=bool(re.search(r'[:：]',field))
+                                   or field.startswith(('姓名','联系人','法定代表人','委托代理人','委托诉讼代理人','诉讼代理人')))
+                if not name: continue
+                b = a + len(name)
             if kind in ('id_card', 'bank_account'):
                 chosen, confidence = number_classification(numeric_text, a, b)
                 if chosen != kind: continue
@@ -199,7 +273,7 @@ def rule_findings(text, policy=None):
                 if not is_valid_organization(value): continue
                 # Bare "...公司" needs a name declaration/party field or a local
                 # alias, rather than matching arbitrary prose ending in 公司.
-                full_name = value.endswith(('有限责任公司','股份有限公司','有限公司','律师事务所'))
+                full_name = value.endswith(_FORMAL_TITLE)
                 qualified = bool(re.search(r'[（(][^（）()]+[）)]公司$', value))
                 if not (full_name or qualified or value in aliases or _NAMED_ORG_CONTEXT.search(text[max(0,a-30):a])):
                     continue
@@ -208,6 +282,76 @@ def rule_findings(text, policy=None):
         for match in re.finditer(re.escape(alias),text):
             items.append({'start':match.start(),'end':match.end(),'kind':'organization','confidence':.99,'original':alias})
     return items
+
+
+def _independent_titles(text, items):
+    """Only collect names with their own field or line, never arbitrary suffixes."""
+    for item in items:
+        name = item['original']
+        if item['kind'] != 'organization' or not name.endswith(_ORG_SUFFIX):
+            continue
+        a, b = item['start'], item['end']
+        left = text[max(0, a-32):a].rstrip(' \t　')
+        right = text[b:b+10].lstrip(' \t　')
+        if _DECLARED_FIELD.search(left) and (not right or right[0] in '、，,。；;（(\n\r”"'):
+            yield name
+        elif (not left or left.endswith(('\n','\r'))) and (not right or right[0] in '\n\r'):
+            if not _CLAUSE_CUE.search(name) and not name.startswith(('向','由','与','致','给')):
+                yield name
+
+
+def _resolve_names(text, items, independent=None):
+    """Reconcile conflicting evidence *before* removing overlapping spans.
+
+    A company suffix pins the right edge. Accept an interior left edge only
+    when it also separates a clause/person from an identified organisation.
+    An unrelated shorter company with the same suffix proves nothing by itself.
+    """
+    orgs = [p for p in items if p['kind'] == 'organization']
+    if not orgs:
+        return items
+    titles = independent if independent is not None else set(_independent_titles(text, items))
+    people = [p for p in items if p['kind'] == 'person']
+    org_edges = {(p['start'],p['end']) for p in orgs if p['original'].endswith(_ORG_SUFFIX)}
+    person_ends = {p['end'] for p in people}
+    person_starts = {p['start'] for p in people}
+    result = []
+    for item in items:
+        name = item['original']
+        if item['kind'] != 'organization':
+            result.append(item)
+            continue
+        a,b = item['start'],item['end']
+        if item.get('source') == 'ner' and any(
+            (a,cut) in org_edges and (cut in person_starts or (cut,b) in org_edges)
+            for cut in range(a+2,b-1)
+        ):
+            # A joined prediction must not swallow an adjacent person / company.
+            continue
+        if name not in titles and name.endswith(_ORG_SUFFIX):
+            field = _NAMED_ORG_CONTEXT.search(text[max(0,a-30):a])
+            for cut in range(a+1,b-2):
+                prefix = text[a:cut]
+                suffix = text[cut:b]
+                corroborated = suffix in titles or (cut,b) in org_edges
+                link = _LINK_BEFORE.search(prefix)
+                party = _PARTY.search(prefix)
+                person = cut in person_ends or (link and a+link.start() in person_ends)
+                if not (corroborated or (person and link and name.endswith(_FORMAL_TITLE))):
+                    continue
+                if suffix in _GENERIC_ORGS or not is_valid_organization(suffix):
+                    continue
+                # Protect a genuine longer name (location, group or brand
+                # prefix). Even a repeated shorter suffix does not license a cut.
+                if field and not (person or party or prefix in {'系','为'} or _CLAUSE_CUE.search(prefix)):
+                    continue
+                if party or (person and (link or corroborated)) or (
+                    link and (link.start() == 0 or _CLAUSE_CUE.search(prefix) or suffix in titles)
+                ):
+                    item = {**item, 'start':cut, 'original':suffix}
+                    break
+        result.append(item)
+    return result
 
 
 def non_overlapping(items):
@@ -268,13 +412,21 @@ class Detector:
         # Apply the same name/generic distinction to the model's predictions.
         cleaned=[]
         for item in found:
+            if item.get('source') == 'ner' and item['kind'] == 'person':
+                a = item['start']
+                role = _ROLE_BEFORE.search(text[max(0,a-20):a])
+                if role:
+                    value = re.split(_NEXT_ROLE,text[a:item['end']+10],maxsplit=1)[0]
+                    name = role_person(item['original'][:len(value)], model=True)
+                    if not name: continue
+                    item = {**item,'original':name,'end':a+len(name)}
             if item['kind']=='organization':
                 start=organization_start(text,item['start'],item['end'])
                 value=text[start:item['end']]
                 if not is_valid_organization(value): continue
                 item={**item,'start':start,'original':value}
             cleaned.append(item)
-        return non_overlapping(cleaned)
+        return non_overlapping(_resolve_names(text,cleaned))
 
     def find_many(self,segments,policy=None):
         """Pack small cells into bounded inference windows without crossing locations."""
@@ -301,10 +453,14 @@ class Detector:
                 flush(); batch=[]; length=0
             batch.append(segment); length+=len(segment['text'])+1
         flush()
+        # A declaration may occur later or in a different inference window.
+        # Scope evidence to this call and never concatenate source locations.
+        titles = {name for s in segments for name in _independent_titles(s['text'],result[s['id']])}
         # Batching supplies NER context, not permission to borrow an account label
         # from another source paragraph/page. Re-evaluate account rules locally.
         for segment in segments:
             if not re.search(r'[\u4e00-\u9fffA-Za-z]',segment['text']):continue
             accounts=[p for p in rule_findings(segment['text'],policy) if p['kind']=='bank_account']
-            result[segment['id']]=non_overlapping([p for p in result[segment['id']] if p['kind']!='bank_account']+accounts)
+            local=[p for p in result[segment['id']] if p['kind']!='bank_account']+accounts
+            result[segment['id']]=non_overlapping(_resolve_names(segment['text'],local,titles))
         return result

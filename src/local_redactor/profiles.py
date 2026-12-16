@@ -2,7 +2,7 @@
 import re
 from collections import defaultdict
 from .errors import RedactorError
-from .detection import non_overlapping, is_valid_organization
+from .detection import non_overlapping, is_valid_organization, role_person, _ORG_SUFFIX
 
 PROFILES={'general':'通用脱敏','contract':'合同审查','litigation':'诉讼材料','finance':'金融及银行材料','labor':'劳动人事','diligence':'尽职调查'}
 _PERSON=r'[\u4e00-\u9fff·]{2,8}(?=[、。，,；;：（(）)\s]|$)'
@@ -41,7 +41,18 @@ def apply_profile(doc,policy,predictions):
         def add(a,b,k):
             original=text[a:b]
             if k=='organization' and not is_valid_organization(original):return
-            if k=='person' and original.endswith(('公司','银行','大学','支行','事务所')):return
+            if k=='person':
+                original=role_person(original,explicit=True)
+                if not original:return
+                b=a+len(original)
+            # A template must not glue a person back onto an already resolved
+            # organisation, or extend a name into a following predicate.
+            if k in {'person','organization'} and any(
+                p['kind'] in {'person','organization'} and p['start'] < b and p['end'] > a
+                and (p['start'] != a or p['end'] != b)
+                and not (k == 'organization' and a == p['start'] and p['end'] < b
+                         and not p['original'].endswith(_ORG_SUFFIX)) for p in dest
+            ):return
             if any(p['kind'] in {'bank_account','phone','id_card','credit_code'} and p['start']<b and p['end']>a for p in dest):return
             dest.append(dict(kind=k,original=original,start=a,end=b,source='profile',confidence=.98))
         if col[1] is not None:

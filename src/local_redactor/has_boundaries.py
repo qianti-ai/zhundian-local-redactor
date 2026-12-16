@@ -4,6 +4,9 @@ from collections import defaultdict
 from .errors import RedactorError
 
 
+_SUGGESTED_LABEL = {'product': '产品名称', 'drug': '药品名称', 'region': '行政区划'}
+
+
 def _protected_words(entities):
     return {e['original'] for e in entities
             if (e.get('split') or e.get('group_id')) and not e.get('inactive')}
@@ -18,6 +21,16 @@ def _high_risks(doc):
     # Retiring the old finding would otherwise silently resolve its OCR safety check.
     return {r['finding_id'] for r in doc.get('risks', []) if r.get('finding_id')
             and r['level'] == 'high' and r['decision'] == 'pending'}
+
+
+def _manual_adjustment(item, old, protected):
+    # Product labels can include a supplier's name. A single approval must
+    # not absorb another entity into an unrelated dictionary entry.
+    if old and item['kind'] in _SUGGESTED_LABEL:
+        return True
+    return item['original'] in protected or any(
+        _protected(f, protected) or f['kind'] not in {'organization', 'address', 'person'}
+        or f['start'] < item['start'] or f['end'] > item['end'] for f in old)
 
 
 def _compare(text, old, spans, protected):
@@ -87,6 +100,8 @@ def review_suggestions(doc, entities, candidates):
             old = [f for f in current if f['start'] < last and f['end'] > first]
             item = dict(c, source='has', level='medium', decision='pending',
                         action_label='采纳并脱敏', reason='增强识别建议补标，请核对原文。')
+            if c['kind'] in _SUGGESTED_LABEL:
+                item['reason'] = f"增强识别建议标注为{_SUGGESTED_LABEL[c['kind']]}，请核对原文。"
             if c.get('conflict'):
                 item['reason'] = '存在重叠的选区或建议，请对照原文核查。'
             if old and c['kind'] == 'organization' and any(f['kind'] == 'organization' for f in old):
@@ -96,9 +111,7 @@ def review_suggestions(doc, entities, candidates):
                             reason='【】内为脱敏范围，请确认每个机构的边界。')
                 if change['locked']:
                     item['manual_only'] = True
-            elif (c['original'] in protected or
-                  any(_protected(f, protected) or f['kind'] not in {'organization', 'address', 'person'}
-                      or f['start'] < first or f['end'] > last for f in old)):
+            elif _manual_adjustment(item, old, protected):
                 item['manual_only'] = True
             if any(f['id'] in high for f in old):
                 item.update(manual_only=True, reason='请先处理该位置的高风险提示，再在原文手动核对范围。',
@@ -122,7 +135,10 @@ def checked_spans(doc, entities, item, approval):
         raise RedactorError('conflict', '该处高风险提示尚未处理，请先核对原文。')
     change = item.get('boundary_change')
     if not change:
-        if item['original'] in protected or any(_protected(f, protected) for f in old):
+        text = next((s['text'] for s in doc['segments'] if s['id'] == sid), '')
+        if not 0 <= first < last <= len(text) or text[first:last] != item['original']:
+            raise RedactorError('has_anchor', '原文已变化，请重新增强识别。')
+        if _manual_adjustment(item, old, protected):
             raise RedactorError('conflict', '所选位置涉及人工处理或同名关联，请手动核对。')
         return [(sid, first, last, item['kind'])]
     spans = change['spans']

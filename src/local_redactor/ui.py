@@ -29,7 +29,7 @@ from .review_risks import RiskPanel, counts as risk_counts
 from .risks import visual_label
 
 PROFILES = {
-    'general': ('通用脱敏', '识别身份、机构、联系方式、账号和详细地址。日期、金额和行政区划默认保留。'),
+    'general': ('通用脱敏', '检查身份、机构、账号、详细地址及产品和药品名称。日期、金额和行政区划默认保留。'),
     'contract': ('合同审查', '重点核对签约主体、联系人、收付款信息和印章。'),
     'litigation': ('诉讼材料', '重点核对当事人、代理人、案号和证据编号。'),
     'finance': ('金融及银行材料', '重点核对银行账号、客户编号、交易流水号和借款主体。'),
@@ -48,7 +48,7 @@ def profile_picker():
 KINDS = {'person': '人物', 'organization': '机构', 'id_card': '证件',
          'phone': '电话', 'email': '邮箱', 'bank_account': '账户', 'credit_code': '信用代码',
          'address': '详细地址', 'date': '日期', 'amount': '金额', 'region': '行政区划',
-         'custom': '自定义'}
+         'product': '产品', 'drug': '药品', 'custom': '自定义'}
 STATES = {'imported': '待识别', 'analyzed': '待识别', 'detected': '待复核', 'review': '待复核',
           'reviewed': '已复核', 'confirmed': '已复核', 'ready': '可导出', 'generated': '待导出',
           'exported': '已导出', 'error': '需处理', 'failed': '需处理', 'restored': '已还原'}
@@ -414,6 +414,7 @@ class MainWindow(QMainWindow):
         self.restored = None
         self.rendering = False
         self.worker_ready = False
+        self.checking_resources = False
         self.text_spans = []
         self.text_span_by_id = {}
         self.focus_mode = False
@@ -1387,13 +1388,22 @@ class MainWindow(QMainWindow):
         for event in self.bridge.receive():
             if event.get('event') == 'ready':
                 self.worker_ready = True
-                self.status_label.setText('本地处理进程就绪')
+                self.state['resources'] = event.get('resources') or {}
+                self.checking_resources = bool(self.state['resources'].get('pending'))
+                self.render_resource_status()
+                self.status_label.setText('可新建或打开事项 · 离线资源正在后台检查'
+                                          if self.state['resources'].get('pending') else '本地处理进程就绪')
                 if self.reopen:
                     path, password = self.reopen
                     self.reopen = None
                     self.submit('open_project', [path, password], label='重新解锁事项…', context={'password': password})
-                else:
-                    self.submit('status', label='正在检查离线资源…')
+            elif event.get('event') == 'resources':
+                self.state['resources'] = event['resources']
+                self.checking_resources = event.get('checking', False)
+                self.render_resource_status()
+                if not self.checking_resources and not self.active and not self.pending and not self.state.get('project'):
+                    self.status_label.setText('离线资源已就绪 · 所有文件处理均在本机'
+                                              if event['resources'].get('ready') else '部分资源未就绪，请在“更多”中查看详情')
             elif event.get('event') == 'fatal':
                 self.worker_ready = False
                 self.active = None
@@ -1544,12 +1554,16 @@ class MainWindow(QMainWindow):
                 return
         QMessageBox.warning(self, '未完成处理', message)
 
-    def render_snapshot(self):
-        self.rendering = True
+    def render_resource_status(self):
         resources = self.state.get('resources') or {}
-        self.resource_btn.setText('资源已就绪' if resources.get('ready') else '检查离线资源')
+        self.resource_btn.setText('资源已就绪' if resources.get('ready') else
+                                  '离线资源校验中' if self.checking_resources else '检查离线资源')
         missing = [v.get('message', k) for k, v in resources.get('components', {}).items() if not v.get('ready')]
         self.resource_btn.setToolTip('\n'.join(missing) or '模型、字体和转换组件均保存在本机。')
+
+    def render_snapshot(self):
+        self.rendering = True
+        self.render_resource_status()
         project = self.state.get('project') or {}
         self.project_label.setText(project.get('name', '尚未打开事项'))
         self.project_label.setToolTip(project.get('name','尚未打开事项'))
@@ -2235,7 +2249,10 @@ class MainWindow(QMainWindow):
                 rows.append(f'{key}：{value}')
         has = status.get('has') or {}
         rows.append('HaS Q4 增强识别（可选）  ' + (has.get('message') or ('就绪' if has.get('ready') else '本运行包未提供')))
-        QMessageBox.information(self, '离线资源状态', ('标准资源完整，可进行本地处理。' if status.get('ready') else '资源尚未全部就绪，不会自动联网下载。') + '\n\n' + '\n'.join(rows))
+        summary = ('标准资源完整，可进行本地处理。' if status.get('ready') else
+                   '可先创建或打开事项。首次使用时会等待相应组件校验完成。' if self.checking_resources else
+                   '部分资源未就绪，请检查离线包是否完整。不会自动联网下载。')
+        QMessageBox.information(self, '离线资源状态', summary + '\n\n' + '\n'.join(rows))
 
     def cancel_work(self):
         self.reopen = self.credentials

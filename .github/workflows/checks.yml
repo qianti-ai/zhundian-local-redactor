@@ -43,7 +43,7 @@ jobs:
           tests/test_gray_seals.py tests/test_square_seals.py tests/test_ocr_recovery.py
           tests/test_resegment_engine.py tests/test_mac_packaging.py
           tests/test_mac_provision.py tests/test_release_integrity.py
-          tests/test_portable_assets.py
+          tests/test_portable_assets.py tests/test_terminology.py tests/test_has_terms.py tests/test_resource_startup.py tests/test_role_boundaries.py
           tests/test_mac_transfer.py::test_archive_preserves_command_execute_mode_and_utf8
           tests/test_mac_transfer.py::test_transfer_manifest_rejects_changed_file_and_escape
       - name: 标明本次检查范围

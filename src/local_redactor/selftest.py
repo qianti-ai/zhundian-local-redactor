@@ -25,10 +25,19 @@ def gui_smoke(destination):
         app=QApplication.instance() or QApplication([])
         def capture():
             windows=[window for window in app.topLevelWidgets() if isinstance(window,MainWindow)]
+            elapsed = time.perf_counter() - started
+            interactive = (len(windows) == 1 and windows[0].worker_ready
+                           and windows[0].new_btn.isEnabled() and windows[0].open_btn.isEnabled())
+            if not interactive and elapsed < 30 and bridge.alive():
+                QTimer.singleShot(50, capture)
+                return
             try:
                 assert len(windows)==1,'main_window_missing'
                 window=windows[0]
                 assert window.bridge.alive(),'worker_not_running'
+                assert interactive, 'project_controls_not_ready'
+                report['interactive_seconds'] = round(elapsed, 3)
+                report['resources_pending'] = bool(window.state.get('resources', {}).get('pending'))
                 assert window.grab().save(str(root/'gui-startup.png')),'screenshot_save_failed'
                 report['window_title']=window.windowTitle()
                 report['font_family']=app.font().family()
@@ -39,10 +48,9 @@ def gui_smoke(destination):
                 for window in windows:
                     window.timer.stop()
                     window.active=None;window.pending.clear()
-                    window.bridge.stop(graceful=False)
                     window.close()
                 app.quit()
-        QTimer.singleShot(1000,capture)
+        QTimer.singleShot(50,capture)
         run_gui(bridge=bridge)
     except Exception as exc:
         report['error_type']=type(exc).__name__;report['error']=str(exc)
@@ -80,7 +88,9 @@ def run(destination):
                 if not bridge.alive(): raise RuntimeError('worker_exited')
                 time.sleep(.05)
             raise RuntimeError('worker_timeout')
-        status=request('status'); assert status['ready'],status
+        status=request('status')
+        assert status['ready'] and not status.get('pending'), status
+        assert all(status['components'][name]['ready'] for name in ('fonts','ocr','ner','libreoffice')), status
         report['checks'].append('bundled_resources_verified')
         request('create_project','打包程序虚构验收','synthetic-test-password')
         text=root/'咨询提问.txt';text.write_text('联系人：张三，手机13812345678。合同金额1000元。',encoding='utf-8')

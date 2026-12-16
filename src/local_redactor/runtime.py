@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import importlib.util
 import json
@@ -11,12 +12,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
 from PIL import Image
 
 from .errors import RedactorError
 from .platform_paths import bundled_resources, cache_home, soffice_candidates
+
+
+_COMPONENTS = ('fonts', 'ocr', 'ner', 'libreoffice')
+_OFFICE_THREADS = 4
 
 
 def _sha256(path: Path) -> str:
@@ -31,69 +37,138 @@ class Runtime:
     def __init__(self, root: Path | None = None):
         self.root = Path(root or os.environ.get('ZD_REDACTOR_RESOURCES') or bundled_resources()).resolve()
         self._ocr = None
-        self._verified: dict[str, tuple] = {}
+        self._verified: dict[str, list[Path]] = {}
+        self._errors: dict[str, tuple[str, str]] = {}
         self._manifest_cache = None
+        self._guard = threading.Lock()
+        self._checks = {name: threading.Lock() for name in _COMPONENTS}
+        self._stop = threading.Event()
         # LibreOffice still hits Windows MAX_PATH for deeply nested profile/input paths.
         # Conversion scratch is deliberately short, private, and independent of project names.
         from .storage import clean_sessions
         self._conversion_root = (cache_home() / 'conversion').resolve()
         clean_sessions(self._conversion_root)
 
-    def _verify(self, component: str) -> list[Path]:
+    def stop_checks(self):
+        """Called once when the owning worker is shutting down."""
+        self._stop.set()
+
+    def _reset_manifest(self):
+        self._manifest_cache = None
+        self._verified.clear()
+        self._errors.clear()
+
+    def _manifest(self):
+        """Caller holds _guard. Each new manifest starts a fresh in-memory generation."""
         manifest_path = self.root / 'manifest.json'
-        if not manifest_path.is_file():
-            raise RedactorError('assets_missing', '离线资源清单缺失，请使用完整离线包。')
         try:
             stat = manifest_path.stat()
-            stamp = (stat.st_mtime_ns, stat.st_size)
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
             if self._manifest_cache is None or self._manifest_cache[0] != stamp:
-                self._manifest_cache = (stamp, json.loads(manifest_path.read_text(encoding='utf-8-sig')))
-                self._verified.clear()
-            if component in self._verified:
-                return self._verified[component][1]
-            manifest = self._manifest_cache[1]
-            files = manifest['files']
-            selected = {k: v for k, v in files.items() if k.startswith(component + '/')}
-            if not selected:
-                raise ValueError('component not in manifest')
-            entries = []
-            for name, expected in sorted(selected.items()):
+                self._reset_manifest()
+                files = json.loads(manifest_path.read_text(encoding='utf-8-sig'))['files']
+                if not isinstance(files, dict):
+                    raise ValueError('invalid resource manifest')
+                self._manifest_cache = (stamp, files)
+            return self._manifest_cache
+        except FileNotFoundError:
+            self._reset_manifest()
+            raise RedactorError('assets_missing', '离线资源清单缺失，请使用完整离线包。') from None
+        except (KeyError, TypeError, ValueError, OSError):
+            self._reset_manifest()
+            raise RedactorError('assets_invalid', '离线资源清单无效，请重新获取完整离线包。') from None
+
+    def _check_files(self, component, files):
+        entries = sorted((k, v) for k, v in files.items() if k.startswith(component + '/'))
+        if not entries:
+            raise ValueError('component not in manifest')
+
+        def check_batch(batch):
+            paths = []
+            for name, expected in batch:
+                if self._stop.is_set():
+                    raise RedactorError('cancelled', '已停止资源检查。')
                 path = (self.root / name).resolve()
                 if not path.is_relative_to(self.root) or not path.is_file():
                     raise ValueError('missing file')
-                entries.append((path, expected['sha256'] if isinstance(expected, dict) else expected))
-            for path, expected in entries:
-                if _sha256(path).lower() != expected.lower():
+                if isinstance(expected, dict):
+                    expected = expected['sha256']
+                if not isinstance(expected, str) or _sha256(path).lower() != expected.lower():
                     raise ValueError('hash mismatch')
-            paths = [p for p, _ in entries]
-            self._verified[component] = (stamp, paths)
+                paths.append(path)
             return paths
-        except RedactorError:
-            raise
-        except (ValueError, KeyError, OSError, TypeError):
-            raise RedactorError('assets_invalid', f'{component} 离线资源不完整或校验失败，请重新获取完整离线包。') from None
+
+        if component != 'libreoffice' or len(entries) < 32:
+            return check_batch(entries)
+        # Small batches keep disk I/O bounded and preserve manifest order.
+        batches = (entries[i:i + 32] for i in range(0, len(entries), 32))
+        with ThreadPoolExecutor(max_workers=_OFFICE_THREADS, thread_name_prefix='office-check') as pool:
+            return [path for batch in pool.map(check_batch, batches) for path in batch]
+
+    def _verify(self, component: str) -> list[Path]:
+        # First use joins the same check as warm-up. A slow converter never holds
+        # the manifest lock while reading files or delays an unrelated model.
+        with self._checks[component]:
+            with self._guard:
+                generation = self._manifest()
+                if component in self._verified:
+                    return self._verified[component]
+                if component in self._errors:
+                    raise RedactorError(*self._errors[component])
+            try:
+                paths = self._check_files(component, generation[1])
+                if component == 'libreoffice':
+                    self._checked_office(paths)
+            except RedactorError as exc:
+                error = (exc.code, exc.message)
+            except (ValueError, KeyError, OSError, RuntimeError, TypeError):
+                error = ('assets_invalid', f'{component} 离线资源不完整或校验失败，请重新获取完整离线包。')
+            else:
+                error = None
+            with self._guard:
+                if self._manifest() is not generation:
+                    raise RedactorError('assets_changed', '校验期间离线资源清单发生变化，请重新检查。')
+                if error:
+                    self._errors[component] = error
+                    raise RedactorError(*error)
+                self._verified[component] = paths
+                return paths
 
     def status(self, refresh: bool = False) -> dict:
+        """Explicit full validation, also used by packaged release tests."""
         if refresh:
-            self._verified.clear()
-            self._manifest_cache = None
-        components = {}
-        for name in ('fonts', 'libreoffice', 'ocr', 'ner'):
+            with self._guard:
+                self._reset_manifest()
+        for name in _COMPONENTS:
+            if self._stop.is_set():
+                break
             try:
                 self._verify(name)
-                if name == 'libreoffice':
-                    executable = self._soffice()
-                    if not executable.is_file():
-                        raise RedactorError('office_missing', '本地转换组件缺失。')
-                    if os.name != 'nt' and not os.access(executable, os.X_OK):
-                        raise RedactorError('office_permissions', '本地转换组件没有执行权限，请重新获取完整安装包。')
-                components[name] = {'ready': True, 'message': '已校验'}
+            except RedactorError:
+                pass  # Report all failed components together.
+        return self.resource_snapshot()
+
+    def resource_snapshot(self) -> dict:
+        """Observe progress without scheduling or waiting for a digest."""
+        components = {}
+        with self._guard:
+            try:
+                self._manifest()
             except RedactorError as exc:
-                components[name] = {'ready': False, 'message': exc.message}
+                components = {name: {'ready': False, 'message': exc.message} for name in _COMPONENTS}
+            else:
+                for name in _COMPONENTS:
+                    if name in self._verified:
+                        components[name] = {'ready': True, 'message': '已校验'}
+                    elif name in self._errors:
+                        components[name] = {'ready': False, 'message': self._errors[name][1]}
+                    else:
+                        components[name] = {'ready': False, 'pending': True, 'message': '等待校验完成'}
         for name, module in [('pdfium', 'pypdfium2'), ('ocr_runtime', 'rapidocr_onnxruntime')]:
             ready = importlib.util.find_spec(module) is not None
             components[name] = {'ready': ready, 'message': '已安装' if ready else '离线运行依赖缺失'}
-        return {'ready': all(c['ready'] for c in components.values()), 'components': components}
+        return {'ready': all(c['ready'] for c in components.values()),
+                'pending': any(c.get('pending') for c in components.values()), 'components': components}
 
     def font_path(self) -> Path:
         files = self._verify('fonts')
@@ -164,11 +239,17 @@ class Runtime:
                 return candidate
         return candidates[0]
 
+    def _checked_office(self, paths):
+        executable = self._soffice()
+        if not executable.is_file() or executable.resolve() not in paths:
+            raise RedactorError('office_missing', '文档转换组件缺失或不在校验清单中。')
+        if os.name != 'nt' and not os.access(executable, os.X_OK):
+            raise RedactorError('office_permissions', '本地转换组件没有执行权限，请重新获取完整安装包。')
+        return executable
+
     def convert_office(self, source: Path, output_dir: Path, extension: str = 'pdf',
                        password: str | None = None) -> Path:
-        self._verify('libreoffice')
-        if os.name != 'nt' and not os.access(self._soffice(), os.X_OK):
-            raise RedactorError('office_permissions', '本地转换组件没有执行权限，请重新获取完整安装包。')
+        executable = self._checked_office(self._verify('libreoffice'))
         if extension not in ('pdf', 'docx', 'xlsx'):
             raise RedactorError('conversion_type', '不支持的本地转换格式。')
         source, output_dir = Path(source).resolve(), Path(output_dir).resolve()
@@ -213,7 +294,7 @@ class Runtime:
                 shutil.copyfile(source, input_file)
             filter_name = {'docx': 'Office Open XML Text', 'xlsx': 'Calc MS Excel 2007 XML',
                            'pdf': 'calc_pdf_Export' if source.suffix.lower() in ('.xls', '.xlsx') else 'writer_pdf_Export'}[extension]
-            args = [str(self._soffice()), f'-env:UserInstallation={profile.as_uri()}',
+            args = [str(executable), f'-env:UserInstallation={profile.as_uri()}',
                     '--headless', '--nologo', '--nodefault', '--norestore', '--nolockcheck',
                     '--convert-to', f'{extension}:{filter_name}', '--outdir', str(scratch / 'output'), str(input_file)]
             env = os.environ.copy()
