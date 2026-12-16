@@ -27,8 +27,8 @@ BASE = Path(__file__).resolve().parents[1]
 LO_VERSION = '26.8.3'
 LO_FILENAME = f'LibreOffice_{LO_VERSION}_MacOS_aarch64.dmg'
 LO_URL = f'https://download.documentfoundation.org/libreoffice/stable/{LO_VERSION}/mac/aarch64/{LO_FILENAME}'
-# Verified 2026-11-23 against the official .sha256 and .mirrorlist endpoints.
-LO_SHA256 = 'de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988'
+# Verified 2026-12-16 against the official .sha256 and .mirrorlist endpoints.
+LO_SHA256 = '66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454'
 LO_CHECKSUM_URL = LO_URL + '.sha256'
 FONT_REVISION = 'f8d157532fbfaeda587e826d4cd5b21a49186f7c'
 FONT_URL = f'https://raw.githubusercontent.com/notofonts/noto-cjk/{FONT_REVISION}/Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf'
@@ -250,6 +250,8 @@ def main() -> None:
     try:
         print(json.dumps(provision(skip_download=args.skip_download, dmg=args.dmg), ensure_ascii=False))
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            print(error.stderr[-1500:].decode('utf8', errors='replace'), file=sys.stderr)
         raise SystemExit(f'Mac 资源准备失败：{error}') from None
 
 
