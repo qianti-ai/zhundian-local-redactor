@@ -96,6 +96,7 @@ def test_architecture_audit_rejects_incompatible_copied_converter(builder, tmp_p
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b'\xcf\xfa\xed\xfe' + b'intel-only')
     def lipo(command, **kwargs):
+        assert command == ['/usr/bin/lipo', executable, '-verify_arch', 'arm64']
         raise subprocess.CalledProcessError(1, command, stderr=b'missing arm64')
     monkeypatch.setattr(builder, 'run', lipo)
     with pytest.raises(subprocess.CalledProcessError):
@@ -149,3 +150,11 @@ def test_failed_image_never_appears_as_final_dmg(builder, tmp_path, monkeypatch,
     assert not list(destination.glob('*.dmg'))
     assert (work / 'candidate.dmg').exists()
     assert not mounted
+
+
+def test_architecture_audit_disambiguates_java_and_universal_macho(builder, tmp_path):
+    target = tmp_path / 'nested'
+    target.write_bytes(bytes.fromhex('cafebabe00000034'))
+    assert not builder.is_macho(target)
+    target.write_bytes(bytes.fromhex('cafebabe00000002'))
+    assert builder.is_macho(target)

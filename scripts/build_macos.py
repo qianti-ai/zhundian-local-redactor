@@ -95,7 +95,11 @@ def is_macho(path):
     if path.is_symlink() or not path.is_file():
         return False
     with path.open('rb') as stream:
-        return stream.read(4) in MACHO_MAGIC
+        header = stream.read(8)
+    # Java class files start with the same magic as big-endian fat Mach-O.
+    if header[:4] == b'\xca\xfe\xba\xbe' and int.from_bytes(header[4:], 'big') > 32:
+        return False
+    return header[:4] in MACHO_MAGIC
 
 
 def audit_architecture(app):
@@ -103,7 +107,8 @@ def audit_architecture(app):
     count = 0
     for path in app.rglob('*'):
         if is_macho(path):
-            run(['/usr/bin/lipo', '-verify_arch', 'arm64', path], capture_output=True)
+            # -verify_arch consumes all following arguments as architecture names.
+            run(['/usr/bin/lipo', path, '-verify_arch', 'arm64'])
             count += 1
     if not count:
         raise RuntimeError('没有找到可验证的 ARM64 程序。')
@@ -261,7 +266,7 @@ def create_dmg(app, destination, work, version, identity=None):
         '依赖、字体、OCR/NER 模型及转换器已经随包提供，日常处理可离线完成。\n'
         '此版本默认使用临时签名，未完成 Apple 公证。请先核对官方发布页上的 SHA-256 校验值。\n'
         '事项和字典保存在本机 Application Support 中，原始材料不会写入应用包。\n', encoding='utf-8')
-    for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'MACOS.md'):
+    for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'):
         (stage / name).write_bytes((ROOT / name).read_bytes())
     # Keep an unverified image in the build workspace. No apparent deliverable
     # is published until remount verification and optional signing both pass.
