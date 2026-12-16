@@ -52,4 +52,4 @@ if [ "${1:-}" = '--prepare-only' ]; then
 fi
 "$PYTHON" scripts/build_macos.py
 echo '构建与内置自检已完成，安装包位于 dist/macos。请继续进行真实桌面与断网验收。'
-open "$ROOT/dist/macos"
+if [ "${CI:-}" != true ]; then open "$ROOT/dist/macos"; fi

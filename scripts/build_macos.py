@@ -256,11 +256,13 @@ def create_dmg(app, destination, work, version, identity=None):
     run(['/usr/bin/ditto', app, stage / app.name])
     (stage / 'Applications').symlink_to('/Applications', target_is_directory=True)
     (stage / '安装说明.txt').write_text(
-        '准典本地脱敏 · Apple 芯片 Mac 内测版\n\n'
+        '准典本地脱敏 · 开源版（Apple 芯片 Mac）\n\n'
         '需要 macOS 14 或更高版本。将 ZhundianRedactor.app 拖到 Applications，再从应用程序打开。\n'
         '依赖、字体、OCR/NER 模型及转换器已经随包提供，日常处理可离线完成。\n'
-        '此内测包默认使用本机临时签名，未完成 Apple 公证；签名状态详见安装镜像同目录的 macos-build-report.json。\n'
+        '此版本默认使用临时签名，未完成 Apple 公证。请先核对官方发布页上的 SHA-256 校验值。\n'
         '事项和字典保存在本机 Application Support 中，原始材料不会写入应用包。\n', encoding='utf-8')
+    for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'MACOS.md'):
+        (stage / name).write_bytes((ROOT / name).read_bytes())
     # Keep an unverified image in the build workspace. No apparent deliverable
     # is published until remount verification and optional signing both pass.
     candidate = work / 'candidate.dmg'
