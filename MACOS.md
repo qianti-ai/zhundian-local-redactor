@@ -4,7 +4,7 @@
 
 点屏幕左上角的苹果菜单，选择“关于本机”。芯片应为 Apple M 系列（例如 M1、M2、M3、M4），系统需 macOS 14 或更高版本。本版未适配 Intel 芯片。GitHub 的原生安装检查使用 macOS 15。
 
-[查看 GitHub 安装测试记录](https://github.com/qianti-ai/zhundian-local-redactor/actions/runs/50004443726) · [本次 DMG 的构建源码](https://github.com/qianti-ai/zhundian-local-redactor/tree/57333ee9d5d92723591a41952a81778a13e9e4e5)
+[查看 GitHub 安装测试记录](https://github.com/qianti-ai/zhundian-local-redactor/actions/runs/50010517836) · [本次 DMG 的构建源码](https://github.com/qianti-ai/zhundian-local-redactor/tree/ef9a437181403f091768594c3b0046ef939cf7c7)
 
 ## 三步安装
 
