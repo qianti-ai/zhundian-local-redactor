@@ -113,7 +113,7 @@ def test_explicit_adoption_roundtrip_and_undo(tmp_path, monkeypatch):
     e.has = simulated(tmp_path, monkeypatch, {
         '产品名称': ['沐霁检索库'], '药品名称': ['晨露胶囊'], '地址': ['福建']})
     try:
-        e.create_project('虚构产品核对', 'synthetic_password')
+        e.create_project('虚构产品核对', 'synthetic_password', remember=False)
         text = '请核对沐霁检索库、晨露胶囊，销售范围包括福建。'
         ident = e.import_text(text)['documents'][0]['id']
         e.detect(ident)

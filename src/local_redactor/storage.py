@@ -1,5 +1,6 @@
 """Encrypted project persistence; filenames and content never enter public metadata."""
 import base64
+import hmac
 import json
 import os
 from pathlib import Path
@@ -108,6 +109,25 @@ class Workspace:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+def unpack_backup(source, directory):
+    """Stage only the encrypted files in a private workspace until unlock succeeds."""
+    import zipfile
+    with zipfile.ZipFile(source) as archive:
+        names = archive.namelist()
+        if (names.count('project.zdv') != 1 or len(set(names)) != len(names)
+                or any(n != 'project.zdv' and not (n.endswith('.blob') and n[:-5].isalnum())
+                       for n in names)):
+            raise RedactorError('backup', '不是有效的加密事项备份。')
+        if sum(n.file_size for n in archive.infolist()) > 8*1024**3:
+            raise RedactorError('backup', '备份超过本版本允许的大小。')
+        directory.mkdir()
+        restrict(directory)
+        for name in names:
+            with archive.open(name) as stream, (directory/name).open('xb') as target:
+                shutil.copyfileobj(stream, target)
+    return directory
+
+
 class Vault:
     def __init__(self, path, password, *, initial=None):
         self.path = Path(path)
@@ -122,20 +142,47 @@ class Vault:
             raise RedactorError('vault_missing', '没有找到事项目录。')
         self.lock = lock_file(self.path/'vault.lock')
         try:
-            if initial is not None:
-                self.salt = secrets.token_bytes(16)
+            if initial is None:
+                self.key, self.salt, self.data = self._read(password)
             else:
-                content = (self.path/'project.zdv').read_bytes()
-                if content[:8] != MAGIC:
-                    raise ValueError('format')
-                self.salt = content[8:24]
-            self.key = Scrypt(salt=self.salt, length=32, n=32768, r=8, p=1).derive(password.encode('utf-8'))
-            self.data = initial if initial is not None else json.loads(self._decrypt(content[24:], b'project'))
-            if initial is not None:
+                self.salt = secrets.token_bytes(16)
+                self.key = self._derive(self.salt, password)
+                self.data = initial
                 self.save()
         except Exception:
             self.lock.close()
             raise RedactorError('unlock', '密码不正确，或事项文件已损坏。') from None
+
+    @staticmethod
+    def _derive(salt, password):
+        return Scrypt(salt=salt, length=32, n=32768, r=8, p=1).derive(password.encode('utf-8'))
+
+    def _read(self, password):
+        content = (self.path/'project.zdv').read_bytes()
+        if content[:8] != MAGIC:
+            raise ValueError('format')
+        salt = content[8:24]
+        key = self._derive(salt, password)
+        raw = AESGCM(key).decrypt(content[24:36], content[36:], b'project')
+        return key, salt, json.loads(raw)
+
+    def reread(self, password):
+        """Reauthenticate the active folder without releasing its writer lock."""
+        try:
+            key, salt, data = self._read(password)
+            if salt != self.salt or not hmac.compare_digest(key, self.key):
+                raise ValueError('changed vault')
+            return data
+        except Exception:
+            raise RedactorError('unlock', '密码不正确，或事项文件已损坏。') from None
+
+    def install_copy(self, target):
+        """Publish an unlocked, fully read backup as an independent local copy."""
+        target.parent.mkdir(exist_ok=True, parents=True)
+        self.lock.close()
+        self.path.rename(target)
+        self.path = target
+        self.lock = lock_file(target/'vault.lock')
 
     def _encrypt(self, value, aad):
         nonce = secrets.token_bytes(12)

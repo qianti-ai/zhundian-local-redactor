@@ -116,6 +116,12 @@ def run(destination):
         assert [d['id'] for d in reopened['documents']]==[d['id'] for d in state['documents']]
         assert [e['token'] for e in reopened['entities']]==[e['token'] for e in state['entities']]
         report['checks'].append('backup_reopen')
+        recent=request('list_projects')
+        assert not recent['unavailable'] and len(recent['items'])==2
+        assert all(item['name']=='打包程序虚构验收' and item['count']==4 for item in recent['items'])
+        assert len({item['code'] for item in recent['items']})==2
+        assert {item['project_id'] for item in recent['items']}=={state['project']['id']}
+        report['checks'].append('protected_project_history')
         # Actual process results supply the screenshot; there is no mocked application state.
         os.environ['QT_QPA_PLATFORM']='offscreen'
         from PySide6.QtWidgets import QApplication

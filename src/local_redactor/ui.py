@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .audit_panel import AuditPanel
+from .project_picker import ProjectPicker, project_title
 from .worker import ProcessBridge
 from .branding import BLUE, GOLD, logo_pixmap, app_icon
 from .review_widgets import PageCanvas, ReviewTextEdit
@@ -167,7 +168,7 @@ def resegment_parts(original,edited,kind):
 
 
 class CredentialDialog(QDialog):
-    def __init__(self, parent=None, creating=True):
+    def __init__(self, parent=None, creating=True, *, entry=None):
         super().__init__(parent)
         self.setWindowTitle('创建本地事项' if creating else '解锁事项')
         self.setMinimumWidth(430)
@@ -188,10 +189,19 @@ class CredentialDialog(QDialog):
                 lambda: self.profile_note.setText(PROFILES[self.profile.currentData()][1]))
             form.addRow('脱敏模板', self.profile)
             form.addRow('', self.profile_note)
+        elif entry and entry.get('code'):
+            chosen = QLabel()
+            chosen.setTextFormat(Qt.TextFormat.PlainText)
+            chosen.setWordWrap(True)
+            chosen.setText(project_title(entry) + '  ·  ' + entry['code'][:12])
+            form.addRow('所选事项', chosen)
         form.addRow('事项密码', self.password)
         if creating:
             form.addRow('再次输入', self.confirm)
-        note = QLabel('事项和还原字典加密保存在本机。请妥善保管密码；本工具不提供云端找回。')
+        self.remember = QCheckBox('在本机记住事项名称')
+        self.remember.setChecked((entry or {}).get('remember', True))
+        form.addRow('', self.remember)
+        note = QLabel('同一系统账号可查看记住的名称。共用账号时建议取消勾选。\n打开事项仍需密码。密码无法找回，请妥善保管。')
         note.setWordWrap(True)
         note.setObjectName('subtle')
         form.addRow(note)
@@ -466,6 +476,7 @@ class MainWindow(QMainWindow):
             setattr(self,'nav_'+key,nav);header.addWidget(nav)
         header.addStretch()
         self.project_label = QLabel('尚未打开事项')
+        self.project_label.setTextFormat(Qt.TextFormat.PlainText)
         self.project_label.setObjectName('subtle')
         self.project_label.setFixedWidth(180)
         self.project_label.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Preferred)
@@ -1396,7 +1407,8 @@ class MainWindow(QMainWindow):
                 if self.reopen:
                     path, password = self.reopen
                     self.reopen = None
-                    self.submit('open_project', [path, password], label='重新解锁事项…', context={'password': password})
+                    self.submit('open_project', [path, password], kwargs={'remember': None},
+                                label='重新解锁事项…', context={'password': password})
             elif event.get('event') == 'resources':
                 self.state['resources'] = event['resources']
                 self.checking_resources = event.get('checking', False)
@@ -1437,6 +1449,9 @@ class MainWindow(QMainWindow):
 
     def handle_success(self, command, event):
         method = command['method']
+        if method == 'list_projects':
+            self.pick_project(event['value'])
+            return
         if event.get('snapshot'):
             self.state = event['snapshot']
         value = event.get('value')
@@ -1472,7 +1487,8 @@ class MainWindow(QMainWindow):
         self.render_snapshot()
         if method in ('open_project','create_project','import_file','import_text','close'):
             self.navigate('materials')
-        self.status_label.setText('已完成 · 所有文件处理均在本机')
+        warning = (self.state.get('project') or {}).get('history_warning')
+        self.status_label.setText(warning or '已完成 · 所有文件处理均在本机')
         if method == 'detect' and self.current_page == 'review' and command.get('args',[None])[0] == self.current_id:
             if risk_counts(self.selected_doc() or {})[2]:
                 self.resolve_next()
@@ -1536,13 +1552,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, '已保存', '文件已保存到你选择的本机位置。\n请勿将加密字典或还原稿混入脱敏材料上传。')
 
     def handle_failure(self, command, event):
+        if command['method'] == 'list_projects':
+            self.pick_project({'items': [], 'unavailable': True})
+            return
         if event.get('snapshot'):
             self.state = event['snapshot']
             if not self.state.get('project'):
                 self.credentials = self.current_id = self.restored = None
             self.render_snapshot()
-        self.last_failed = command
-        self.retry_btn.show()
+        # An incorrect password must never be retained for one-click retry.
+        self.last_failed = None if command['method'] in ('open_project', 'create_project') else command
+        self.retry_btn.setVisible(self.last_failed is not None)
         message = event.get('message', '处理未完成')
         self.status_label.setText(message)
         code = str(event.get('code', '')).lower()
@@ -1566,7 +1586,7 @@ class MainWindow(QMainWindow):
         self.render_resource_status()
         project = self.state.get('project') or {}
         self.project_label.setText(project.get('name', '尚未打开事项'))
-        self.project_label.setToolTip(project.get('name','尚未打开事项'))
+        self.project_label.setToolTip(literal_tooltip(project.get('name','尚未打开事项')))
         docs = self.state.get('documents', [])
         profile = self.state.get('policy', {}).get('profile', 'general')
         profile_title = PROFILES.get(profile, PROFILES['general'])[0]
@@ -1863,22 +1883,37 @@ class MainWindow(QMainWindow):
 
     def new_project(self):
         dialog = CredentialDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            password = dialog.password.text()
-            self.submit('create_project', [dialog.name.text().strip(), password],
-                        kwargs={'profile': dialog.profile.currentData()}, label='创建加密事项…',
-                        context={'password': password})
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                password = dialog.password.text()
+                self.submit('create_project', [dialog.name.text().strip(), password],
+                            kwargs={'profile': dialog.profile.currentData(), 'remember': dialog.remember.isChecked()},
+                            label='创建加密事项…', context={'password': password})
+        finally:
+            dialog.deleteLater()
 
     def open_project(self):
-        from .storage import app_home
-        default_dir = str(app_home() / 'projects')
-        path, _ = QFileDialog.getOpenFileName(self, '选择本地事项或加密备份', default_dir, '事项文件 (*.zdv *.zdbackup *.zip);;所有文件 (*)')
-        if not path:
-            return
-        dialog = CredentialDialog(self, creating=False)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            password = dialog.password.text()
-            self.submit('open_project', [path, password], label='解锁本地事项…', context={'password': password})
+        if self.worker_ready and not self.active and not self.pending:
+            self.submit('list_projects', label='正在查找本机事项…')
+
+    def pick_project(self, history):
+        self.sync_enabled()
+        self.status_label.setText('所有文件处理均在本机')
+        picker = ProjectPicker(self, history)
+        try:
+            if picker.exec() != QDialog.DialogCode.Accepted or not picker.selection:
+                return
+            entry = picker.selection
+        finally:
+            picker.deleteLater()
+        dialog = CredentialDialog(self, creating=False, entry=entry)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                password = dialog.password.text()
+                self.submit('open_project', [entry['path'], password], kwargs={'remember': dialog.remember.isChecked()},
+                            label='解锁本地事项…', context={'password': password})
+        finally:
+            dialog.deleteLater()
 
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, '导入待脱敏材料', '', '支持的材料 (*.docx *.doc *.wps *.xlsx *.xls *.pdf *.png *.jpg *.jpeg *.tif *.tiff *.txt *.md);;所有文件 (*)')

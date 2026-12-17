@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import shutil
 import uuid
-from .storage import Vault, Workspace, app_home, local_restore_destination
+from .storage import Vault, Workspace, app_home, local_restore_destination, unpack_backup
+from .history import History
 from .errors import RedactorError
 from .mapping import LABELS, entity_for, restore_text
 from .textops import apply_edits
@@ -36,6 +37,8 @@ class Engine:
         from .runtime import Runtime
         self.base=Path(base_dir or app_home()); self.base.mkdir(parents=True,exist_ok=True)
         self.workspace=Workspace(self.base)
+        self.history=History(self.base)
+        self._history_warning = ''
         self.runtime=Runtime(Path(resources) if resources else None)
         self.detector=Detector(self.runtime.root)
         self.has=HasScanner(self.runtime.root)
@@ -57,41 +60,67 @@ class Engine:
         if not self.vault: raise RedactorError('project','请先创建或打开事项。')
         return self.vault.data
 
-    def create_project(self,name,password,profile='general'):
-        profiles.profile(profile)
+    def list_projects(self):
+        return self.history.list_projects()
+
+    def _activate(self, vault, workspace, remember):
         self.has.close()
+        if self.vault and self.vault is not vault:
+            self.vault.close()
+        if self.workspace is not workspace:
+            self.workspace.close()
+        self.vault, self.workspace = vault, workspace
+        self.restored = None
         self._review_cache = {}
-        if not name.strip(): raise RedactorError('name','请输入事项名称。')
-        if len(password)<8: raise RedactorError('password','事项密码至少需要 8 个字符。')
-        if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
-        if self.vault: self.vault.close()
-        ident=uuid.uuid4().hex
-        state={'id':ident,'name':name.strip(),'revision':1,'counter':0,'entities':[],'documents':[], 'policy':{'profile':profile,'dates':False,'amounts':False,'regions':False}}
-        self.vault=Vault(self.base/'projects'/ident,password,initial=state)
-        self.restored=None
+        self._history_warning = self.history.record(vault, remember)
         return self.snapshot()
 
-    def open_project(self,path,password):
-        self.has.close()
-        self._review_cache = {}
-        if not self.workspace.path.exists(): self.workspace=Workspace(self.base)
-        path=Path(path)
-        if path.suffix.lower() in {'.zip','.zdbackup'}:
-            import zipfile
-            target=self.base/'projects'/uuid.uuid4().hex
-            with zipfile.ZipFile(path) as z:
-                names=z.namelist()
-                if 'project.zdv' not in names or any(Path(n).name!=n or Path(n).suffix not in {'.blob','.zdv'} for n in names):
-                    raise RedactorError('backup','不是有效的加密事项备份。')
-                if sum(n.file_size for n in z.infolist())>8*1024**3: raise RedactorError('backup','备份超过本版本允许的大小。')
-                target.mkdir(parents=True)
-                for n in names: (target/n).write_bytes(z.read(n))
-            path=target
-        if self.vault: self.vault.close(); self.vault=None
-        self.vault=Vault(path,password)
-        self.restored=None
-        for doc in self._state()['documents']:
-            self._materialize(doc)
+    def create_project(self,name,password,profile='general',*,remember=True):
+        profiles.profile(profile)
+        if not name.strip(): raise RedactorError('name','请输入事项名称。')
+        if len(password)<8: raise RedactorError('password','事项密码至少需要 8 个字符。')
+        ident=uuid.uuid4().hex
+        state={'id':ident,'name':name.strip(),'revision':1,'counter':0,'entities':[],'documents':[], 'policy':{'profile':profile,'dates':False,'amounts':False,'regions':False}}
+        workspace = self.workspace if not self.vault and self.workspace.path.exists() else Workspace(self.base)
+        try:
+            vault = Vault(self.base/'projects'/ident,password,initial=state)
+        except Exception:
+            if workspace is not self.workspace:
+                workspace.close()
+            raise
+        return self._activate(vault, workspace, remember)
+
+    def open_project(self,path,password,*,remember=True):
+        # Validate in isolation. A mistyped password or unreadable backup
+        # must not discard the active project, preview or writer lock.
+        path = Path(path)
+        workspace = Workspace(self.base)
+        vault = None
+        try:
+            backup = path.suffix.lower() in {'.zip','.zdbackup'}
+            if backup:
+                path = unpack_backup(path, workspace.path/'incoming')
+            folder = path.parent if path.suffix == '.zdv' else path
+            if self.vault and folder.absolute() == self.vault.path.absolute():
+                vault = self.vault
+                data = vault.reread(password)
+            else:
+                vault = Vault(path,password)
+                data = vault.data
+            self._load_documents(vault, workspace, data)
+            if backup:
+                vault.install_copy(self.base/'projects'/uuid.uuid4().hex)
+        except Exception:
+            if vault is not None and vault is not self.vault:
+                vault.close()
+            workspace.close()
+            raise
+        vault.data = data
+        return self._activate(vault, workspace, remember)
+
+    def _load_documents(self, vault, workspace, data):
+        for doc in data['documents']:
+            self._materialize(doc, vault, workspace)
             # A fresh preview is always required after reopening; candidate files are not trusted across sessions.
             doc['candidate']=None
             if doc.get('enhancement',{}).get('status')=='running':
@@ -102,7 +131,6 @@ class Engine:
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
                 doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，核对人名、机构、银行账号、产品名和药名，并检查扫描件和印章。历史还原字典仍保留。','blocking':False})
-        return self.snapshot()
 
     def _save(self): self.vault.save()
 
@@ -128,13 +156,17 @@ class Engine:
             page['blob']=uuid.uuid4().hex
             self.vault.put_blob(page['blob'],Path(page['path']).read_bytes())
 
-    def _materialize(self,doc):
-        folder=self.workspace.path/doc['id']; folder.mkdir(exist_ok=True)
+    @staticmethod
+    def _materialize(doc, vault, workspace):
+        if (not re.fullmatch(r'[a-f0-9]{32}', doc['id'])
+                or not re.fullmatch(r'\.[a-zA-Z0-9]+', doc['source_suffix'])):
+            raise RedactorError('backup','材料记录无效，请检查事项或备份。')
+        folder=workspace.path/doc['id']; folder.mkdir(exist_ok=True)
         src=folder/('source'+doc['source_suffix'])
-        src.write_bytes(self.vault.get_blob(doc['source_blob'])); doc['source_path']=str(src)
+        src.write_bytes(vault.get_blob(doc['source_blob'])); doc['source_path']=str(src)
         for index,page in enumerate(doc.get('pages',[])):
             if page.get('blob'):
-                target=folder/f'page-{index}.png'; target.write_bytes(self.vault.get_blob(page['blob'])); page['path']=str(target)
+                target=folder/f'page-{index}.png'; target.write_bytes(vault.get_blob(page['blob'])); page['path']=str(target)
 
     def _analyze(self,path,folder,password=None,*,returning=False,validation=False):
         from .office import analyze_office
@@ -215,6 +247,7 @@ class Engine:
         self._persist_assets(doc)
         raw_blob=uuid.uuid4().hex; self.vault.put_blob(raw_blob,original.read_bytes()); doc['original_blob']=raw_blob
         self._state()['documents'].append(doc); self._save()
+        self._history_warning = self.history.record(self.vault, None)
         return self.snapshot()
 
     def import_text(self,text):
@@ -789,6 +822,8 @@ class Engine:
         state=self._state()
         result={'project':{k:state[k] for k in ['id','name','revision']},'documents':copy.deepcopy(state['documents']),'entities':copy.deepcopy(state['entities']),'resources':resources,'policy':state['policy']}
         result['project']['path']=str(self.vault.path/'project.zdv')
+        if getattr(self, '_history_warning', ''):
+            result['project']['history_warning'] = self._history_warning
         from .review_audit import checks
         cache = self.__dict__.setdefault('_review_cache', {})
         split = frozenset(e['original'] for e in state['entities'] if e.get('split') and not e.get('inactive'))

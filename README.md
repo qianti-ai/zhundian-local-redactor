@@ -8,19 +8,19 @@
 
 由 **杭州千替智能科技有限公司** 发起。此仓库是独立的开源项目，不包含准典企业版的账号、云端服务或业务材料。
 
-## 下载 v0.2.0-beta.5 公开试用版
+## 下载 v0.2.0-beta.6 公开试用版
 
 Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请选择标准版 DMG。安装后可在本机识别、复核、脱敏和还原。
 
 | 下载 | 怎么选 |
 | --- | --- |
-| [Windows 标准版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/ZhundianRedactor-0.2.0-beta.5-windows-x64.zip) | 建议首次使用选这版。适合日常合同、表格和扫描件，已含文字识别和印章提示。 |
-| [Windows 增强版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.5/ZhundianRedactor-0.2.0-beta.5-windows-x64-enhanced.zip) | 包含标准版全部功能。额外用 HaS 0.6B Q4 在本机补查人名、机构、地址、产品名和药名，耗时和内存占用更高。 |
+| [Windows 标准版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.6/ZhundianRedactor-0.2.0-beta.6-windows-x64.zip) | 建议首次使用选这版。适合日常合同、表格和扫描件，已含文字识别和印章提示。 |
+| [Windows 增强版](https://github.com/qianti-ai/zhundian-local-redactor/releases/download/v0.2.0-beta.6/ZhundianRedactor-0.2.0-beta.6-windows-x64-enhanced.zip) | 包含标准版全部功能。额外用 HaS 0.6B Q4 在本机补查人名、机构、地址、产品名和药名，耗时和内存占用更高。 |
 | [Apple 芯片 Mac 标准版 DMG](https://github.com/qianti-ai/zhundian-local-redactor/blob/main/MACOS.md) | 适用于 M 系列芯片。打开镜像，将应用拖到 Applications。首次打开请看 [Mac 说明](MACOS.md)。 |
 
 **Windows 启动方法**　右键压缩包，选择“全部解压”，在解压后的文件夹里双击 `ZhundianRedactor.exe`。升级时请解压到新文件夹，避免旧文件混入。
 
-[全部文件及校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.5) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
+[全部文件及校验值](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.6) · [使用指南](docs/使用指南.md) · [常见问题](docs/常见问题.md) · [问题反馈](https://github.com/qianti-ai/zhundian-local-redactor/issues)
 
 > **旧版台账请重新检查。** 在早期版本中，多列台账的短账号可能漏进工作簿和配套 AI 文本。升级后请重新识别并核对原文件，重新导出。本地更新不能撤回曾经发送的文件。
 
@@ -34,17 +34,19 @@ Windows 10/11 的 64 位电脑可选标准版或增强版。Apple 芯片 Mac 请
 
 如果提示暂时不能导出，点“查看导出问题”。能定位的项目会直接显示原文。看清楚后补标文字或遮住图片，再生成预览。**无法确认时请保留原件，先不要外发。**
 
-## 这次更新了什么
+## 怎样找到以前的事项
 
-- **打开后就能建事项。** 看见“校验中”时，可以先新建或打开事项。第一次用到某项功能时，如果对应组件还没检查完，请稍等。
-- **减少多选。** 例如“由被告承担”中的“承担”不应当作姓名。遇到“第三方”连着公司名称时，会参考同一份材料中出现的公司全称。单独的省市区县默认保留，完整公司名和详细地址里的地名仍随主体一起检查。
-- **补查产品和药名。** 标准版会检查“产品名称”“药品名称”等字段和部分药品标题。Windows 增强版可再点“增强识别”查看建议。请特别检查没有字段名的型号、简称及扫描件。**未采纳的建议不会自动遮蔽。** [查看增强版说明](docs/HaS增强识别.md)
-- **控制同词复用。** 同一事项里，手动补标或逐项采纳的词可帮助识别后续文件。自动识别过一次的词不会仅凭历史字典在其他文件中批量标记。旧代号仍能还原。
+点 **打开事项**，最近使用的排在前面。输入事项名称或编号，核对材料数与时间，双击相应行，输入事项密码。
 
-打开旧事项，原字典仍能用于还原。要重新导出，请先重新识别、检查标记和图片，再生成新预览。
+**升级后第一次查找旧事项**，列表先显示编号和上次保存时间。手头有脱敏稿时，可以复制一个完整代号，如 `〔机构_a1b2c3d4e5f6_0001〕`，粘贴到搜索框查找原事项。勾选“在本机记住事项名称”并成功打开一次，以后就能按名称搜索。[查找旧事项与备份](docs/使用指南.md#打开以前的事项)
+
+**共用电脑请注意**，使用同一个系统账户的人也能看到列表中记住的名称。如需保密，请在新建或首次打开时取消勾选“在本机记住事项名称”。每次解锁仍需输入事项密码。
 
 ## 复核时可以用这些功能
 
+- **减少多选。** 例如“由被告承担”中的“承担”不应当作姓名。遇到“第三方”连着公司名称时，会参考同一份材料中出现的公司全称。单独的省市区县默认保留，完整公司名和详细地址里的地名仍随主体一起检查。
+- **补查产品和药名。** 标准版会检查“产品名称”“药品名称”等字段和部分药品标题。Windows 增强版可再点“增强识别”查看建议。请特别检查没有字段名的型号、简称及扫描件。**未采纳的建议不会自动遮蔽。** [查看增强版说明](docs/HaS增强识别.md)
+- **控制同词复用。** 同一事项里，手动补标或逐项采纳的词可帮助识别后续文件。自动识别过一次的词不会仅凭历史字典在其他文件中批量标记。旧代号仍能还原。
 - **先处理高风险。** 点击“处理高风险”查看原文。也可以按 F8 跳到下一处，Shift + F8 返回。账号疑点、图片遮蔽位置异常和二维码等必须明确处理，可以勾选同类项一起决定。
 - **检查 Excel 的整列。** 在“表格对照”选中账号列，点击“整列标记账号”。复查隐藏行、前导零及超长数值。生成后，程序按位置核对工作簿，同时复读实际写出的 AI 文本。
 - **直接在扫描页上选字。** 点击“拖选文字”，在识别到的文字上拖动。遇到红章，程序会比较原图和去红色干扰后的识别结果。二维码、条形码、骑缝章可以在图像列表中复核。
@@ -80,7 +82,7 @@ flowchart LR
 
 ### Windows：下载后直接用
 
-1. 在上方下载表中选择标准版或增强版，也可以打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.5)，在 **Assets** 中选择文件名以 `windows-x64.zip` 或 `windows-x64-enhanced.zip` 结尾的文件。
+1. 在上方下载表中选择标准版或增强版，也可以打开[版本下载页](https://github.com/qianti-ai/zhundian-local-redactor/releases/tag/v0.2.0-beta.6)，在 **Assets** 中选择文件名以 `windows-x64.zip` 或 `windows-x64-enhanced.zip` 结尾的文件。
 2. 右键压缩包，选择“全部解压”，放到普通本地文件夹。不要在压缩包预览窗口里运行，也不要只取出 EXE。
 3. 在解压后的目录中找到 **`ZhundianRedactor.exe`**，双击打开。请保留旁边的全部文件和文件夹。
 4. 先使用仓库中的[虚构样本](tests/fixtures/documents)走完一次“导入—复核—导出—还原”，再处理工作材料。
@@ -96,7 +98,7 @@ flowchart LR
 | 平台 | 当前交付方式 | 验证边界 |
 | --- | --- | --- |
 | Windows 10／11，64 位 | 完整离线 ZIP，解压运行 | 开发机与发布自检不等于所有电脑和所有材料均通过 |
-| Apple 芯片 Mac，macOS 14+ | 标准版 DMG，拖入应用程序 | macOS 15 自动化测试，未在 14 上实测，未完成 Apple 公证 |
+| Apple 芯片 Mac，macOS 14+ | 标准版 DMG，拖入应用程序 | 自动化测试范围见 [Mac 说明](MACOS.md)，未完成 Apple 公证 |
 | Intel Mac、Linux | 暂无受支持的安装流程 | 未验证 |
 
 **不要选错下载文件：** GitHub 自动生成的 `Source code (zip)` 以及 **Code → Download ZIP** 都是源码；`portable-assets.zip` 是给源码开发者使用的模型／字体资源。它们不能代替 Windows 完整运行包。
@@ -139,6 +141,7 @@ Mac 源码运行可执行 `bash build-macos.command --prepare-only`，准备完�
 | --- | --- |
 | 原始用户文件 | 程序不修改原文件；事项中的原件副本另行加密保存 |
 | 本地事项与加密备份 | 保存原件副本、字典、识别文本和进度；妥善备份，不随脱敏稿上传 |
+| 事项列表记录 | 由本机系统账户保护，独立于加密备份。取消记名不会删除事项或字典 |
 | 脱敏成果及附带的 AI 文本 | 人工检查后，按实际业务需要外发 |
 | 还原成果 | 含真实信息，在本机保存；再次交给 AI 前需重新脱敏 |
 

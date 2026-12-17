@@ -69,7 +69,7 @@ class WindowsJob:
             self.handle = None
 
 METHODS = frozenset({
-    'status', 'create_project', 'open_project', 'import_file', 'import_text', 'detect',
+    'status', 'create_project', 'open_project', 'list_projects', 'import_file', 'import_text', 'detect',
     'update_review', 'generate', 'export', 'restore', 'save_restored',
     'backup', 'snapshot', 'close', 'recalculate', 'detect_visuals', 'prepare_review', 'enhance',
 })
@@ -189,7 +189,7 @@ def worker_main(inbox, outbox, config: dict, engine_factory=None):
                     kwargs['progress']=progress
                 value = getattr(engine, method)(*request.get('args', []), **kwargs)
                 try:
-                    state = engine.snapshot() if method != 'close' else {}
+                    state = engine.snapshot() if method not in {'close', 'list_projects'} else {}
                 except Exception:
                     state = {}
                 outbox.put({'event': 'result', 'id': ident, 'method': method,
@@ -199,7 +199,7 @@ def worker_main(inbox, outbox, config: dict, engine_factory=None):
                 code = getattr(exc, 'code', 'operation_failed')
                 message = getattr(exc, 'message', '处理未完成，请检查文件或资源配置后重试。')
                 try:
-                    state = engine.snapshot()
+                    state = engine.snapshot() if method != 'list_projects' else {}
                 except Exception:
                     state = {'project': None, 'documents': [], 'entities': []}
                 outbox.put({'event': 'result', 'id': ident, 'method': method,
