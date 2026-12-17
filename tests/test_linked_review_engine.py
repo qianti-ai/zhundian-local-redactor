@@ -126,7 +126,7 @@ def test_old_word_gets_anchors_without_mutating_review_or_candidate(tmp_path):
         engine.create_project('虚构页面定位','test-password')
         engine.import_file(source)
         doc=engine._state()['documents'][0];ident=doc['id']
-        assert doc['metadata']['preview_location_version']==1
+        assert doc['metadata']['preview_location_version']==2
         segment=next(s for s in doc['segments'] if '原告张三' in s['text'])
         assert any(segment['location']['preview_characters'])
         engine.update_review(ident,{'add':{'segment_id':segment['id'],'start':2,'end':4,'kind':'person'}})

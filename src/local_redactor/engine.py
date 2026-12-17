@@ -18,6 +18,8 @@ from .export_checks import verify_ai, verify_cells, detect_numbers
 from . import risks, profiles
 from .has import HasScanner
 
+from .review_locations import LOCATION_VERSION
+
 DETECTION_VERSION = 7
 VISUAL_VERSION = 4
 
@@ -123,6 +125,10 @@ class Engine:
             self._materialize(doc, vault, workspace)
             # A fresh preview is always required after reopening; candidate files are not trusted across sessions.
             doc['candidate']=None
+            if doc.get('confirmed') and not doc.get('needs_detection'):
+                doc['status']='confirmed'
+            elif doc.get('status') in {'ready','exported','blocked','confirmed'}:
+                doc['status']='review'
             if doc.get('enhancement',{}).get('status')=='running':
                 doc['enhancement'].update(status='incomplete',message='上次增强识别被中断，请重试或返回标准识别。')
             if doc.get('visual_version',0)<VISUAL_VERSION and (doc.get('pages') or doc.get('visual_regions')) and doc['kind']!='text':
@@ -131,6 +137,24 @@ class Engine:
                 doc['needs_detection']=True; doc['confirmed']=False; doc['status']='review'
                 doc['issues']=[i for i in doc.get('issues',[]) if i.get('code')!='recognition_updated']
                 doc['issues'].append({'code':'recognition_updated','message':'识别规则已更新。请重新识别，核对人名、机构、银行账号、产品名和药名，并检查扫描件和印章。历史还原字典仍保留。','blocking':False})
+
+    def save_position(self, document_id, page, tab):
+        # Only store navigation inside the encrypted project. This is not a review edit.
+        doc = self._document(document_id)
+        if (type(page) is not int or not 0 <= page < max(1,len(doc.get('pages',[])))
+                or type(tab) is not int or tab not in (0,1,2)):
+            raise RedactorError('position', '无法保存当前复核位置，请重新打开材料。')
+        state = self._state()
+        previous = state.get('review_position')
+        state['review_position'] = {'document_id':document_id, 'page':page, 'tab':tab}
+        try:
+            self._save()
+        except Exception:
+            if previous is None:
+                state.pop('review_position', None)
+            else:
+                state['review_position'] = previous
+            raise
 
     def _save(self): self.vault.save()
 
@@ -207,29 +231,52 @@ class Engine:
         except Exception:
             for segment in doc['segments']:
                 segment.get('location',{}).pop('preview_characters',None)
-            metadata={'preview_location_version':1,'preview_location_status':'unavailable',
+            metadata={'preview_location_version':LOCATION_VERSION,'preview_location_status':'unavailable',
                       'preview_location_issues':[{'reason':'页面文字定位不可用，请使用纯文字复核。'}]}
         doc.setdefault('metadata',{}).update(metadata)
+
+    @staticmethod
+    def _clear_review_locations(doc):
+        # Never let an unverified page map authorize a text selection.
+        for segment in doc['segments']:
+            segment.get('location',{}).pop('preview_characters',None)
+        doc.setdefault('metadata',{}).update({
+            'preview_location_version':LOCATION_VERSION, 'preview_location_status':'unavailable',
+            'preview_located_segments':0, 'preview_located_characters':0,
+            'preview_location_issues':[{'reason':'原文档页面暂时无法定位，请使用纯文字复核。'}]})
 
     def prepare_review(self,document_id):
         """Add display-only anchors to existing Word matters without re-detection."""
         doc=self._document(document_id)
-        if doc['kind']!='docx' or doc.get('metadata',{}).get('preview_location_version')==1:
+        if doc['kind']!='docx' or (doc.get('metadata',{}).get('preview_location_version')==LOCATION_VERSION
+                and doc.get('metadata',{}).get('preview_location_status')!='unavailable'):
             return self.snapshot()
         folder=self.workspace.path/doc['id']/('view-'+uuid.uuid4().hex[:8])
         try:
+            from .office import refresh_word_table_locations
+            refresh_word_table_locations(Path(doc['source_path']),doc['segments'])
             pdf=self.runtime.convert_office(Path(doc['source_path']),folder/'pdf','pdf')
             pages=self.runtime.render_pdf(pdf,folder/'pages',dpi=120)
         except Exception:
-            for segment in doc['segments']:
-                segment.get('location',{}).pop('preview_characters',None)
-            doc.setdefault('metadata',{}).update({
-                'preview_location_version':1,'preview_location_status':'unavailable',
-                'preview_location_issues':[{'reason':'原文档页面暂时无法定位，请使用纯文字复核。'}]})
-        else:
-            doc['pages']=pages+[p for p in doc.get('pages',[]) if p.get('media')]
-            self._attach_review_locations(doc,pdf)
-            self._persist_assets(doc)
+            self._clear_review_locations(doc)
+            self._save()
+            return self.snapshot()
+        # Do not replace the old preview until the entire new one can be persisted.
+        updated = dict(doc, metadata=dict(doc.get('metadata',{})),
+                       pages=pages+[p for p in doc.get('pages',[]) if p.get('media')],
+                       segments=[dict(s,location=dict(s.get('location',{}))) for s in doc['segments']])
+        self._attach_review_locations(updated,pdf)
+        if updated['metadata'].get('preview_location_status')=='unavailable':
+            self._clear_review_locations(doc)
+            self._save()
+            return self.snapshot()
+        for page in pages:
+            page['blob']=uuid.uuid4().hex
+            self.vault.put_blob(page['blob'],Path(page['path']).read_bytes())
+        doc['pages']=updated['pages']
+        doc['metadata']=updated['metadata']
+        for old,new in zip(doc['segments'],updated['segments']):
+            old['location']=new['location']
         self._save()
         return self.snapshot()
 
@@ -565,7 +612,11 @@ class Engine:
             if doc.get('needs_detection'): raise RedactorError('detect_first','请先完成自动识别。')
             if any(i.get('blocking') for i in doc.get('issues',[])): raise RedactorError('blocked','文件有未解决的处理问题，不能确认完成。')
             risks.require_resolved(doc)
-            doc['confirmed']=True; self._save(); return self.snapshot()
+            doc['confirmed']=True
+            if not doc.get('candidate'):
+                doc['status']='confirmed'
+            self._save()
+            return self.snapshot()
         if 'policy' in updates and 'profile' in updates['policy']:profiles.profile(updates['policy']['profile'])
         self._invalidate(doc)
         if 'policy' in updates:
@@ -822,6 +873,8 @@ class Engine:
         state=self._state()
         result={'project':{k:state[k] for k in ['id','name','revision']},'documents':copy.deepcopy(state['documents']),'entities':copy.deepcopy(state['entities']),'resources':resources,'policy':state['policy']}
         result['project']['path']=str(self.vault.path/'project.zdv')
+        if isinstance(state.get('review_position'),dict):
+            result['project']['review_position']=dict(state['review_position'])
         if getattr(self, '_history_warning', ''):
             result['project']['history_warning'] = self._history_warning
         from .review_audit import checks

@@ -25,7 +25,7 @@ from .project_picker import ProjectPicker, project_title
 from .worker import ProcessBridge
 from .branding import BLUE, GOLD, logo_pixmap, app_icon
 from .review_widgets import PageCanvas, ReviewTextEdit
-from .review_locations import finding_rects, page_selections
+from .review_locations import LOCATION_VERSION, finding_rects, page_selections
 from .review_risks import RiskPanel, counts as risk_counts
 from .risks import visual_label
 
@@ -421,6 +421,7 @@ class MainWindow(QMainWindow):
         self.last_failed = None
         self.credentials = None
         self.reopen = None
+        self.auto_preview_ids = set()
         self.restored = None
         self.rendering = False
         self.worker_ready = False
@@ -888,9 +889,17 @@ class MainWindow(QMainWindow):
 
     def ensure_review_locations(self):
         doc=self.selected_doc() or {}
-        if doc.get('kind')=='docx' and not doc.get('metadata',{}).get('preview_location_version') and doc['id'] not in self.prepared_review_ids:
+        metadata = doc.get('metadata',{})
+        if (doc.get('kind')=='docx' and (metadata.get('preview_location_version') != LOCATION_VERSION
+                or metadata.get('preview_location_status')=='unavailable')
+                and doc['id'] not in self.prepared_review_ids):
             self.prepared_review_ids.add(doc['id'])
             self.submit('prepare_review',[doc['id']],label='正在准备原文档复核位置…')
+        if (self.credentials and doc.get('confirmed') and not doc.get('needs_detection')
+                and not doc.get('candidate') and doc['id'] not in self.auto_preview_ids):
+            self.auto_preview_ids.add(doc['id'])
+            self.submit('generate',[doc['id']],label='复核已保存，正在重新生成并检查预览…',
+                        context={'resume_preview':True})
 
     def pick_document(self,index):
         if self.rendering: return
@@ -1417,6 +1426,7 @@ class MainWindow(QMainWindow):
                     self.status_label.setText('离线资源已就绪 · 所有文件处理均在本机'
                                               if event['resources'].get('ready') else '部分资源未就绪，请在“更多”中查看详情')
             elif event.get('event') == 'fatal':
+                self._abort_review_close()
                 self.worker_ready = False
                 self.active = None
                 self.pending.clear()
@@ -1436,9 +1446,15 @@ class MainWindow(QMainWindow):
                 self.active = None
                 if event.get('ok'):
                     self.handle_success(command, event)
+                    if self._review_close and command['method'] == 'generate':
+                        doc = next((d for d in self.state['documents'] if d['id'] == command['args'][0]), {})
+                        if not (doc.get('candidate') or {}).get('valid'):
+                            self._abort_review_close()
                 else:
+                    self._abort_review_close()
                     self.handle_failure(command, event)
         if self.worker_ready and not self.bridge.alive():
+            self._abort_review_close()
             self.worker_ready = False
             self.last_failed = self.active
             self.active = None
@@ -1446,6 +1462,13 @@ class MainWindow(QMainWindow):
             self.status_label.setText('处理进程意外退出，已保存的事项可重新打开。')
             self.retry_btn.show()
         self.dispatch()
+        if self._review_close and not self.active and not self.pending:
+            # Confirming a review can dispatch a preview. Wait for its result
+            # before saving the position, and only enqueue that save once.
+            if self._review_close == 'review' and self.save_position():
+                self._review_close = 'position'
+            else:
+                self.close()
 
     def handle_success(self, command, event):
         method = command['method']
@@ -1457,7 +1480,9 @@ class MainWindow(QMainWindow):
         value = event.get('value')
         if method == 'status' and isinstance(value, dict):
             self.state['resources'] = value
+        resume = None
         if method in ('open_project', 'create_project'):
+            self.auto_preview_ids.clear()
             self.last_failed = None
             self.retry_btn.hide()
             password = command.get('context', {}).get('password')
@@ -1466,6 +1491,12 @@ class MainWindow(QMainWindow):
                 self.credentials = (path, password)
             self.current_id = None
             self.restored = None
+            self.last_text_document = None
+            if method == 'open_project' and command.get('kwargs',{}).get('remember', True) is not None:
+                position = (self.state.get('project') or {}).get('review_position')
+                if isinstance(position,dict) and any(d['id']==position.get('document_id') for d in self.state.get('documents',[])):
+                    self.current_id = position['document_id']
+                    resume = position
             self.selected_finding_id=self.selected_entity_id=self.hovered_finding_id=None
             self.prepared_review_ids.clear();self.location_cache.clear()
         if method in ('import_file', 'import_text'):
@@ -1485,10 +1516,21 @@ class MainWindow(QMainWindow):
             self.selected_finding_id=self.selected_entity_id=self.hovered_finding_id=None
             self.prepared_review_ids.clear();self.location_cache.clear()
         self.render_snapshot()
-        if method in ('open_project','create_project','import_file','import_text','close'):
+        if resume:
+            tab, page = resume.get('tab'), resume.get('page')
+            if type(tab) is int and 0 <= tab < self.tabs.count() and self.tabs.isTabVisible(tab):
+                self.tabs.setCurrentIndex(tab)
+            if type(page) is int and self.original_page.pages:
+                self.original_page.go(min(max(page,0),len(self.original_page.pages)-1))
+            self.navigate('review')
+        elif method in ('open_project','create_project','import_file','import_text','close'):
             self.navigate('materials')
         warning = (self.state.get('project') or {}).get('history_warning')
-        self.status_label.setText(warning or '已完成 · 所有文件处理均在本机')
+        if warning or not self.active:
+            self.status_label.setText(warning or ('已回到上次复核位置' if resume else '已完成 · 所有文件处理均在本机'))
+        if method=='save_position' and command.get('context',{}).get('lock_after'):
+            self.submit('close', label='锁定事项并清理临时文件…')
+            return
         if method == 'detect' and self.current_page == 'review' and command.get('args',[None])[0] == self.current_id:
             if risk_counts(self.selected_doc() or {})[2]:
                 self.resolve_next()
@@ -1498,9 +1540,12 @@ class MainWindow(QMainWindow):
                 self.open_audit()
                 self.status_label.setText('暂时不能导出。请先核对右侧列出的位置，补标后再生成预览。')
             elif candidate.get('valid'):
-                self.set_focus(True)
+                restoring = command.get('context',{}).get('resume_preview')
+                if not restoring:
+                    self.set_focus(True)
                 if self.sync_pages.isChecked():
-                    self.original_page.canvas.verticalScrollBar().setValue(0)
+                    if not restoring:
+                        self.original_page.canvas.verticalScrollBar().setValue(0)
                     QTimer.singleShot(0,self.align_pages)
                 self.status_label.setText('请对照原件查看预览，确认无遗漏后点击“导出脱敏成果”。')
         if method == 'enhance':
@@ -1598,6 +1643,8 @@ class MainWindow(QMainWindow):
         self.document_picker.clear()
         for doc in docs:
             status = STATES.get(doc.get('status'), doc.get('status', '待处理'))
+            if doc.get('confirmed') and not doc.get('candidate') and not doc.get('needs_detection'):
+                status = '已复核 · 打开后重建预览'
             total, left, high = risk_counts(doc)
             if total:
                 status += f'  ·  风险已处理 {total-left}/{total}  ·  高风险待处理 {high}'
@@ -1795,7 +1842,10 @@ class MainWindow(QMainWindow):
         if not project and self.current_page!='materials':self.navigate('materials')
         for b in (self.new_btn, self.open_btn, self.resource_btn):
             b.setEnabled(ready)
-        for b in (self.import_btn, self.paste_btn, self.backup_btn, self.lock_btn, self.restore_btn, self.detect_all_btn):
+        self.detect_all_btn.setEnabled(ready and project and any(
+            d.get('needs_detection') for d in self.state.get('documents', [])))
+        self.detect_all_btn.setToolTip('只识别待识别的材料，保留其他材料的复核结果。')
+        for b in (self.import_btn, self.paste_btn, self.backup_btn, self.lock_btn, self.restore_btn):
             b.setEnabled(ready and project)
         for b in (self.detect_btn, self.confirm_btn, self.generate_btn, self.manual_btn, self.mark_selection_btn, self.mark_all_btn, self.split_btn, self.link_btn, self.edit_text_btn):
             b.setEnabled(ready and bool(doc))
@@ -1967,7 +2017,7 @@ class MainWindow(QMainWindow):
             self.review({'policy': {'profile': target}})
 
     def detect_all(self):
-        docs = self.state.get('documents', [])
+        docs = [d for d in self.state.get('documents', []) if d.get('needs_detection')]
         for i, doc in enumerate(docs):
             self.submit('detect', [doc['id']], label=f'批量识别 {i + 1}/{len(docs)}')
 
@@ -2269,8 +2319,19 @@ class MainWindow(QMainWindow):
         if path:
             self.submit('backup', [path], label='生成加密事项备份…')
 
+    def save_position(self, *, lock_after=False):
+        if not (self.credentials and self.worker_ready and self.current_page=='review' and self.selected_doc()):
+            return False
+        position = dict(document_id=self.current_id, page=self.original_page.index, tab=self.tabs.currentIndex())
+        if (self.state.get('project') or {}).get('review_position') == position:
+            return False
+        self.submit('save_position', [self.current_id,position['page'],position['tab']],
+                    label='正在保存复核位置…', context={'lock_after':lock_after})
+        return True
+
     def lock(self):
-        self.submit('close', label='锁定事项并清理临时文件…')
+        if not self.save_position(lock_after=True):
+            self.submit('close', label='锁定事项并清理临时文件…')
 
     def show_resources(self):
         status = self.state.get('resources') or {}
@@ -2307,12 +2368,29 @@ class MainWindow(QMainWindow):
             self.retry_btn.hide()
             self.submit(cmd['method'], cmd['args'], cmd['kwargs'], cmd['label'], cmd['context'])
 
+    _review_close = None
+
+    def _abort_review_close(self):
+        if self._review_close:
+            self._review_close = None
+            self.centralWidget().setEnabled(True)
+
     def closeEvent(self, event):
-        if self.active:
+        methods = {c['method'] for c in (self.active, *self.pending) if c}
+        if methods and (self._review_close or methods & {'update_review', 'generate', 'save_position'}):
+            self._review_close = 'position' if 'save_position' in methods else 'review'
+        elif methods:
             answer = QMessageBox.question(self, '退出工作台', '当前仍有任务。退出将停止任务，已保存的事项可下次继续。', QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        elif not self._review_close and self.save_position():
+            self._review_close = 'position'
+        if self._review_close and (self.active or self.pending):
+            event.ignore()
+            self.centralWidget().setEnabled(False)
+            self.status_label.setText('正在保存复核进度，完成后自动退出…')
+            return
         self.timer.stop()
         self.bridge.stop(graceful=not bool(self.active))
         self.credentials = None

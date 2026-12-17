@@ -12,7 +12,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
-from local_redactor.review_locations import attach_word_preview_locations, finding_rects
+from local_redactor.review_locations import attach_word_preview_locations, finding_rects, page_selections
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +53,74 @@ def segment(text, ident='s1', part='word/document.xml'):
 def finding(source, word, *, last=False):
     start = source['text'].rindex(word) if last else source['text'].index(word)
     return {'segment_id': source['id'], 'start': start, 'end': start + len(word), 'original': word}
+
+
+def table_row(*texts, row=0):
+    cells = []
+    for column, text in enumerate(texts):
+        cell = segment(text, f'row{row}-cell{column}')
+        cell['location'].update(table_cell=True, table_row=row, paragraph=column)
+        cells.append(cell)
+    return cells
+
+
+def test_multi_cell_line_wraps_inside_a_cell_and_maps_drag_to_the_original(tmp_path):
+    pdf = make_pdf(tmp_path / 'table.pdf', [['采购人 远澜虚构', '材料有限公司 代表 李四']])
+    pages = render(pdf, tmp_path / 'pages')
+    cells = table_row('采购人', '远澜虚构 材料有限公司', '代表', '李四')
+    metadata = attach_word_preview_locations(pdf, pages, cells)
+    assert metadata['preview_location_version'] == 2
+    assert metadata['preview_location_status'] == 'complete'
+    assert cells[1]['location']['preview_characters'][4] is None
+    document = {'pages': pages, 'segments': cells}
+    boxes = finding_rects(document, finding(cells[1], cells[1]['text']))
+    assert len(boxes) == 2 and boxes[0]['bbox'][3] < boxes[1]['bbox'][1]
+    for box in boxes:
+        assert box['precision'] == 'exact'
+    person = finding_rects(document, finding(cells[3], '李四'))[0]
+    assert page_selections(document, 0, person['bbox']) == [
+        {'segment_id': cells[3]['id'], 'start': 0, 'end': 2}]
+
+
+def test_repeated_table_label_does_not_prevent_locating_unique_values(tmp_path):
+    pdf = make_pdf(tmp_path / 'rows.pdf', [['联系人 张三', '联系人 王五']])
+    pages = render(pdf, tmp_path / 'pages')
+    cells = table_row('联系人', '张三') + table_row('联系人', '王五', row=1)
+    metadata = attach_word_preview_locations(pdf, pages, cells)
+    assert metadata['preview_located_segments'] == 2
+    assert metadata['preview_location_issues'] == [
+        {'segment_id': cells[i]['id'], 'reason': 'duplicate_source_paragraph'} for i in (0, 2)]
+    assert cells[1]['location']['preview_characters'][0][2] < cells[3]['location']['preview_characters'][0][2]
+
+
+@pytest.mark.parametrize(('lines', 'case'), [
+    (['甲方 张三签字'], 'suffix'),
+    (['合同甲方 张三'], 'prefix'),
+    (['甲方张三'], 'no_gap'),
+    (['甲方 张三'], 'another_row'),
+    (['甲方 张三'], 'another_part'),
+    (['甲方 张三'], 'ordinary_paragraph'),
+    (['甲方 张三'], 'competing_source'),
+    (['甲方 张三', '甲方 张三'], 'repeated_render'),
+    (['甲方 张三', '张三'], 'standalone_and_joined'),
+])
+def test_table_match_rejects_partial_unrelated_and_ambiguous_lines(tmp_path, lines, case):
+    pdf = make_pdf(tmp_path / 'mismatch.pdf', [lines])
+    pages = render(pdf, tmp_path / 'pages')
+    cells = table_row('甲方', '张三')
+    if case == 'another_row':
+        cells[1]['location']['table_row'] = 1
+    if case == 'another_part':
+        cells[1]['location']['part'] = 'word/header1.xml'
+    if case == 'ordinary_paragraph':
+        cells[0]['location'].pop('table_cell')
+    if case == 'competing_source':
+        cells.append(segment('甲方张三', 'body'))
+    metadata = attach_word_preview_locations(pdf, pages, cells)
+    reasons = {item['segment_id']: item['reason'] for item in metadata['preview_location_issues']}
+    reason = ('ambiguous_rendered_paragraph' if len(lines) > 1 else 'unreliable_paragraph_boundary')
+    assert reasons[cells[1]['id']] == reason
+    assert cells[1]['location']['preview_characters'] == [None, None]
 
 
 def test_unique_paragraph_ignores_only_whitespace_and_keeps_repeated_name_offsets(tmp_path):
@@ -261,3 +329,34 @@ def test_real_docx_split_runs_match_libreoffice_pdf(tmp_path):
     first, second = finding_rects(review, finding(body, '张三')), finding_rects(review, finding(body, '张三', last=True))
     assert first and second and first != second
     assert all(r['precision'] == 'exact' for r in first + second)
+
+
+def test_real_docx_side_by_side_cells_map_each_name_to_its_own_column(tmp_path):
+    from docx import Document
+    from docx.oxml.ns import qn
+    from local_redactor.office import analyze_office
+    from local_redactor.runtime import Runtime
+
+    runtime = Runtime(ROOT / 'resources')
+    source = tmp_path / 'table.docx'
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    names = ['甲方星屿虚构材料有限公司', '乙方远澜虚构设备有限公司', '代表张三', '代表李四']
+    for index, text in enumerate(names):
+        cell = table.cell(*divmod(index, 2))
+        run = cell.paragraphs[0].add_run(text)
+        run.font.name = 'Microsoft YaHei'
+        run._element.get_or_add_rPr().rFonts.set(qn('w:eastAsia'), 'Microsoft YaHei')
+    document.save(source)
+    cells = analyze_office(source, tmp_path / 'analysis', runtime)['segments']
+    assert all(s['location']['table_cell'] for s in cells)
+    rows = [s['location']['table_row'] for s in cells]
+    assert rows[0] == rows[1] != rows[2] == rows[3]
+    pdf = runtime.convert_office(source, tmp_path / 'converted', 'pdf')
+    pages = runtime.render_pdf(pdf, tmp_path / 'pages', dpi=120)
+    metadata = attach_word_preview_locations(pdf, pages, cells)
+    assert metadata['preview_location_status'] == 'complete'
+    review = {'pages': pages, 'segments': cells}
+    boxes = [finding_rects(review, finding(cell, name))[0]['bbox'] for cell, name in zip(cells, names)]
+    assert boxes[0][2] < boxes[1][0] and boxes[2][2] < boxes[3][0]
+    assert boxes[0][3] < boxes[2][1] and boxes[1][3] < boxes[3][1]

@@ -154,11 +154,17 @@ def _word_segments(package, restoring=False):
         # Review offsets must describe the exact accepted-revision text that
         # outbound export edits. Deleted characters must never join a live name.
         _sanitize_word(root, restoring)
+        rows = {row: number for number, row in enumerate(root.iter(f'{{{W}}}tr'))}
         for idx, para, nodes in _paragraph_nodes(root):
             text = ''.join(n.text or '' for n in nodes)
             if text:
-                segments.append({'id': f'{name}:p:{idx}', 'text': text,
-                                 'location': {'part': name, 'paragraph': idx, 'label': name}})
+                loc = {'part': name, 'paragraph': idx, 'label': name}
+                cell = next(para.iterancestors(f'{{{W}}}tc'), None)
+                if cell is not None:
+                    row = next(cell.iterancestors(f'{{{W}}}tr'), None)
+                    if row in rows:
+                        loc.update(table_cell=True, table_row=rows[row])
+                segments.append({'id': f'{name}:p:{idx}', 'text': text, 'location': loc})
         # Math, drawing text and uncommon text containers cannot bypass review.
         for idx, node in enumerate(root.iter()):
             if not isinstance(node.tag, str):
@@ -168,6 +174,16 @@ def _word_segments(package, restoring=False):
                 segments.append({'id': f'{name}:t:{idx}', 'text': node.text,
                                  'location': {'part': name, 'node': idx, 'label': name}})
     return segments
+
+
+def refresh_word_table_locations(path, segments):
+    # Restore only layout hints from the encrypted copy, never replace edited segments.
+    saved = {s['id']: s for s in segments}
+    for current in _word_segments(_read_package(path)):
+        item = saved.get(current['id'])
+        loc = current['location']
+        if item and item['text'] == current['text'] and loc.get('table_cell'):
+            item['location'].update(table_cell=True, table_row=loc['table_row'])
 
 
 def _load_image(data: bytes):

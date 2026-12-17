@@ -12,7 +12,7 @@ from collections import Counter
 from contextlib import closing
 
 
-LOCATION_VERSION = 1
+LOCATION_VERSION = 2
 
 
 def _valid_box(box):
@@ -29,7 +29,7 @@ def _union(boxes):
             max(b[2] for b in boxes), max(b[3] for b in boxes)]
 
 
-def _pdf_characters(pdf_path, pages):
+def _pdf_characters(pdf_path, pages, *, cell_gaps=None):
     """Return non-whitespace Unicode characters, pixel boxes and line boundaries.
 
     PDFium's text indices can be UTF-16 code units. Reading one text-range unit
@@ -77,14 +77,53 @@ def _pdf_characters(pdf_path, pages):
                         if character in '\r\n\v\f\x85\u2028\u2029':
                             ends.add(len(letters))
                             line_start = True
+                        elif cell_gaps is not None and not line_start:
+                            cell_gaps.add(len(letters))
                         continue
                     if line_start:
                         starts.add(len(letters))
+                    elif cell_gaps is not None and box and positions[-1]:
+                        # Some PDF writers separate columns by moving the text
+                        # cursor, without emitting a space between text runs.
+                        _, _, y0, x1, y1 = positions[-1]
+                        if box[0] - x1 >= max(y1 - y0, box[3] - box[1]):
+                            cell_gaps.add(len(letters))
                     line_start = False
                     letters.append(character)
                     positions.append([pi, *box] if box is not None else None)
                 ends.add(len(letters))
     return ''.join(letters), positions, starts, ends
+
+
+def _joined_table_match(index, offset, values, rows, rendered, starts, ends, gaps, frequencies):
+    """Verify both ends of a cell when PDFium ran neighbouring cells together.
+
+    Walk whole source paragraphs outwards to actual line boundaries. A space
+    alone is insufficient evidence, as is a prefix/suffix of another cell.
+    One cell can span several lines, so only the outer boundaries matter.
+    """
+    row = rows[index]
+    if row is None:
+        return False
+    left, right = offset, offset + len(values[index])
+    i = index
+    while left not in starts:
+        i -= 1
+        if left not in gaps or i < 0 or rows[i] != row or not values[i]:
+            return False
+        if not rendered.endswith(values[i], 0, left):
+            return False
+        left -= len(values[i])
+    i = index
+    while right not in ends:
+        i += 1
+        if right not in gaps or i >= len(rows) or rows[i] != row or not values[i]:
+            return False
+        if not rendered.startswith(values[i], right):
+            return False
+        right += len(values[i])
+    # A competing source paragraph may itself explain this entire line.
+    return rendered[left:right] not in frequencies
 
 
 def attach_word_preview_locations(pdf_path, pages, segments):
@@ -100,20 +139,23 @@ def attach_word_preview_locations(pdf_path, pages, segments):
     """
     eligible = [s for s in segments if str(s.get('location', {}).get('part', '')).startswith('word/')
                 and isinstance(s.get('text'), str)]
-    normalized = {id(s): ''.join(c for c in s['text'] if not c.isspace()) for s in eligible}
-    frequencies = Counter(normalized.values())
+    normalized = [''.join(c for c in s['text'] if not c.isspace()) for s in eligible]
+    frequencies = Counter(normalized)
+    rows = [(loc['part'], loc.get('table_row')) if loc.get('table_cell') else None
+            for loc in (s['location'] for s in eligible)]
     issues, located_segments, located_characters = [], 0, 0
     for segment in eligible:
         segment['location']['preview_characters'] = [None] * len(segment['text'])
     failure = None
+    gaps = set()
     try:
-        rendered, positions, starts, ends = _pdf_characters(pdf_path, pages)
+        rendered, positions, starts, ends = _pdf_characters(pdf_path, pages, cell_gaps=gaps)
     except Exception:
         # Preview indexing is optional; it must not prevent source text review.
         rendered, positions, starts, ends = '', [], set(), set()
         failure = 'pdf_preview_unavailable'
-    for segment in eligible:
-        value = normalized[id(segment)]
+    for index, segment in enumerate(eligible):
+        value = normalized[index]
         reason = failure
         if reason is None and not value:
             reason = 'no_visible_characters'
@@ -124,7 +166,9 @@ def attach_word_preview_locations(pdf_path, pages, segments):
             offset = rendered.find(value)
             while offset >= 0:
                 had_substring = True
-                if offset in starts and offset + len(value) in ends:
+                if ((offset in starts and offset + len(value) in ends)
+                        or _joined_table_match(index, offset, normalized, rows, rendered,
+                                               starts, ends, gaps, frequencies)):
                     matches.append(offset)
                     if len(matches) > 1:
                         break
@@ -135,9 +179,9 @@ def attach_word_preview_locations(pdf_path, pages, segments):
                 reason = 'ambiguous_rendered_paragraph'
         if reason is None:
             cursor = matches[0]
-            for index, character in enumerate(segment['text']):
+            for source_index, character in enumerate(segment['text']):
                 if not character.isspace():
-                    segment['location']['preview_characters'][index] = positions[cursor]
+                    segment['location']['preview_characters'][source_index] = positions[cursor]
                     cursor += 1
             found = sum(p is not None for p in segment['location']['preview_characters'])
             located_characters += found

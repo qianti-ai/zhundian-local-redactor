@@ -71,7 +71,7 @@ class WindowsJob:
 METHODS = frozenset({
     'status', 'create_project', 'open_project', 'list_projects', 'import_file', 'import_text', 'detect',
     'update_review', 'generate', 'export', 'restore', 'save_restored',
-    'backup', 'snapshot', 'close', 'recalculate', 'detect_visuals', 'prepare_review', 'enhance',
+    'backup', 'snapshot', 'close', 'recalculate', 'detect_visuals', 'prepare_review', 'save_position', 'enhance',
 })
 
 
