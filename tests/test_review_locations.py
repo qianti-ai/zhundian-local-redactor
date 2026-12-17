@@ -360,3 +360,38 @@ def test_real_docx_side_by_side_cells_map_each_name_to_its_own_column(tmp_path):
     boxes = [finding_rects(review, finding(cell, name))[0]['bbox'] for cell, name in zip(cells, names)]
     assert boxes[0][2] < boxes[1][0] and boxes[2][2] < boxes[3][0]
     assert boxes[0][3] < boxes[2][1] and boxes[1][3] < boxes[3][1]
+
+
+@pytest.mark.parametrize("page_number,y,success",[('2',92,True),('7',92,False),('2',48,False)])
+def test_cross_page_wrapping_only_ignores_verified_margin_numbers(monkeypatch,page_number,y,success):
+    import local_redactor.review_locations as geom
+    pages=[dict(width=100,height=100)]*2
+    raw='虚构'+page_number+'示例'
+    positions=[[0,13,75,21,85],[0,22,75,31,85],[1,47,y,52,y+5],[1,10,12,18,18],[1,19,12,27,18]]
+    monkeypatch.setattr(geom,'_pdf_characters',lambda *a,**kw:(raw,positions,{0,2,3},{2,3,5}))
+    s=segment('虚构示例')
+    doc=dict(segments=[s],pages=pages)
+    geom.attach_word_preview_locations(None,pages,[s])
+    boxes=finding_rects(doc,finding(s,s['text']))
+    assert bool(boxes)==success
+    if success:
+        assert [b['page'] for b in boxes]==[0,1]
+        assert positions[2] not in s['location']['preview_characters']
+        assert not page_selections(doc,1,[40,91,56,99])
+
+
+def test_strict_underscore_bounds_round_to_less_than_one_pixel(tmp_path):
+    path=tmp_path/'thin.pdf'
+    c=canvas.Canvas(str(path),pagesize=(300,300))
+    c.setFont('Helvetica',7)
+    c.drawString(30,249.2,'Test_code_01')
+    c.save()
+    pages=render(path,tmp_path/'rendered')
+    s=segment('Test_code_01')
+    metadata=attach_word_preview_locations(path,pages,[s])
+    assert metadata['preview_location_status']=='complete'
+    locations=s['location']['preview_characters']
+    for index in (4,9):
+        assert locations[index][4]>locations[index][2]
+        assert locations[index][1]>=locations[index-1][1]
+        assert locations[index][3]<=locations[index+1][3]

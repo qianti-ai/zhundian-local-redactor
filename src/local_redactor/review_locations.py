@@ -50,10 +50,15 @@ def _pdf_characters(pdf_path, pages, *, cell_gaps=None):
             with closing(pdf[pi]) as page, closing(page.get_textpage()) as textpage:
                 conversion = pdfium.PdfPosConv(page, (0, 0, width, height, 0))
                 raw = []
+                pixel_height = page.get_height() / height
                 for index in range(textpage.count_chars()):
                     code = int(pdfium.raw.FPDFText_GetUnicode(textpage, index))
                     try:
                         left, bottom, right, top = textpage.get_charbox(index)
+                        # A thin glyph (e.g. an underscore) can round to zero
+                        # image rows. Ask PDFium for that same glyph's font box.
+                        if 0 < top - bottom < pixel_height and left < right:
+                            left, bottom, right, top = textpage.get_charbox(index, loose=True)
                         corners = [conversion.to_bitmap(x, y) for x, y in
                                    ((left, bottom), (left, top), (right, bottom), (right, top))]
                         box = [min(p[0] for p in corners), min(p[1] for p in corners),
@@ -126,6 +131,44 @@ def _joined_table_match(index, offset, values, rows, rendered, starts, ends, gap
     return rendered[left:right] not in frequencies
 
 
+def _without_page_numbers(rendered, positions, starts, ends, pages):
+    """Alternate display index only for a paragraph broken by a page number."""
+    omit = set()
+    for start in starts:
+        if not start or not positions[start]:
+            continue
+        page = positions[start][0]
+        number = str(page + 1)
+        end = start + len(number)
+        if end >= len(rendered) or end not in ends or not rendered.startswith(number, start):
+            continue
+        left, right = positions[start-1], positions[end]
+        if not left or not right or right[0] != left[0] + 1 or page not in (left[0],right[0]):
+            continue
+        height = pages[page]['height']
+        if all(box and box[0] == page and (box[4] <= height * .1 or box[2] >= height * .9)
+               for box in positions[start:end]):
+            omit.update(range(start, end))
+    if not omit:
+        return None
+    indices = [i for i in range(len(positions)) if i not in omit]
+    return ''.join(rendered[i] for i in indices), indices
+
+
+def _across_pages(value, alternate, starts, ends):
+    if not alternate or not value:
+        return None
+    text, indices = alternate
+    offset = text.find(value)
+    if offset < 0 or text.find(value, offset+1) >= 0:
+        return None
+    chosen = indices[offset:offset+len(value)]
+    if (chosen[0] in starts and chosen[-1]+1 in ends
+            and chosen[-1]-chosen[0]+1 > len(value)):
+        return chosen
+    return None
+
+
 def attach_word_preview_locations(pdf_path, pages, segments):
     """Attach exact, unique paragraph matches to the original Word segments.
 
@@ -154,6 +197,7 @@ def attach_word_preview_locations(pdf_path, pages, segments):
         # Preview indexing is optional; it must not prevent source text review.
         rendered, positions, starts, ends = '', [], set(), set()
         failure = 'pdf_preview_unavailable'
+    alternate = _without_page_numbers(rendered, positions, starts, ends, pages)
     for index, segment in enumerate(eligible):
         value = normalized[index]
         reason = failure
@@ -174,15 +218,18 @@ def attach_word_preview_locations(pdf_path, pages, segments):
                         break
                 offset = rendered.find(value, offset + 1)
             if not matches:
-                reason = 'unreliable_paragraph_boundary' if had_substring else 'text_not_found'
+                selected = None if had_substring else _across_pages(value, alternate, starts, ends)
+                if not selected:
+                    reason = 'unreliable_paragraph_boundary' if had_substring else 'text_not_found'
             elif len(matches) > 1:
                 reason = 'ambiguous_rendered_paragraph'
+            else:
+                selected = range(matches[0], matches[0]+len(value))
         if reason is None:
-            cursor = matches[0]
+            cursor = iter(selected)
             for source_index, character in enumerate(segment['text']):
                 if not character.isspace():
-                    segment['location']['preview_characters'][source_index] = positions[cursor]
-                    cursor += 1
+                    segment['location']['preview_characters'][source_index] = positions[next(cursor)]
             found = sum(p is not None for p in segment['location']['preview_characters'])
             located_characters += found
             if found == len(value):
