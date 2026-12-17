@@ -14,8 +14,10 @@ from local_redactor.ui import CredentialDialog, MainWindow, STYLE
 @pytest.fixture(scope='module')
 def app():
     app = QApplication.instance() or QApplication([])
+    previous = app.styleSheet()
     app.setStyleSheet(STYLE)
-    return app
+    yield app
+    app.setStyleSheet(previous)
 
 
 @pytest.fixture
@@ -79,6 +81,8 @@ def test_keyboard_and_double_click_select_the_visible_row(app, history, keyboard
             point = dialog.table.visualItemRect(dialog.table.item(1, 0)).center()
             QTest.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
             QTest.mouseDClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            # Qt emits the double-click press only. Release it before other hover tests.
+            QTest.mouseRelease(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
         assert dialog.selection['code'] == 'a'*32
     finally:
         dialog.close()

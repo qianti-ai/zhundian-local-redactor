@@ -13,7 +13,7 @@ def engine(tmp_path, monkeypatch):
     e = Engine(tmp_path / 'vault')
     monkeypatch.setattr(e.runtime, '_verify', lambda *a: [])
     monkeypatch.setattr(e.runtime, 'status', lambda: {'ready': True})
-    e.create_project('测试', 'synthetic_password')
+    e.create_project('测试', 'synthetic_password', remember=False)
     yield e
     e.close()
 
@@ -144,7 +144,7 @@ def test_accepted_boundary_survives_encrypted_reopen_and_can_be_undone(engine, m
     doc, (r,) = scan(engine, monkeypatch, old, ['海峰科技'], [old])
     choose(engine, doc, r)
     path = engine.snapshot()['project']['path']
-    engine.open_project(path, 'synthetic_password')
+    engine.open_project(path, 'synthetic_password', remember=False)
     doc = engine._document(doc['id'])
     assert enabled(doc) == [old]
     choose(engine, doc, r, 'pending')

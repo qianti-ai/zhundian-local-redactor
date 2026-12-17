@@ -85,7 +85,7 @@ def test_rules_and_repair_roundtrip(tmp_path, monkeypatch, text, org, account, a
         monkeypatch.setattr(engine.runtime, 'status', lambda: {'ready': True})
         monkeypatch.setattr(engine.detector, 'find',
                             lambda t, policy: non_overlapping(rule_findings(t, policy)))
-        engine.create_project('虚构事项', 'offline-holdout')
+        engine.create_project('虚构事项', 'offline-holdout', remember=False)
         uid = engine.import_text(text)['documents'][0]['id']
         predict = engine.detector.find_many
         omitted = {text.rindex(org), text.index(account)}

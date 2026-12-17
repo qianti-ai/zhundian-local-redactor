@@ -12,7 +12,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(e.runtime, '_verify', lambda *_: [])
     monkeypatch.setattr(e.runtime, 'status', lambda: {'ready':True})
     monkeypatch.setattr(e.detector, 'find_many', lambda rows,policy: {s['id']:[] for s in rows})
-    e.create_project('虚构合同', 'only-local-123')
+    e.create_project('虚构合同', 'only-local-123', remember=False)
     yield e
     e.close()
 

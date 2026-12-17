@@ -56,7 +56,7 @@ def test_snapshot_does_not_force_audit_and_first_use_shares_it(assets, tmp_path,
             try:
                 assert entered.wait(5)
                 first_use = threads.submit(engine.runtime._verify, 'libreoffice')
-                creation = threads.submit(engine.create_project, '虚构事项', 'test-only-1234')
+                creation = threads.submit(engine.create_project, '虚构事项', 'test-only-1234', remember=False)
                 progress = creation.result(timeout=5)['resources']
                 assert progress['components']['ner']['ready']
                 assert progress['components']['libreoffice']['pending']
